@@ -1,6 +1,8 @@
+mod file_revision;
 mod revision;
 mod version_vector;
 
+use crate::file_revision::FileRevision;
 use crate::revision::RevisionId;
 use crate::version_vector::VersionVector;
 
@@ -29,4 +31,27 @@ fn main() {
     println!("Knows the example revision: {}", known_revisions.contains(example_revision));
     let missing_revision = RevisionId { replica: 2, seq: 2 };
     println!("Knows client 2 revision 2: {}", known_revisions.contains(missing_revision));
+
+    // Capture the writer's history before allocating the new revision's ID.
+    let context = known_revisions.clone();
+    let file_seq = known_revisions.increment(1);
+    let file_revision = FileRevision {
+        id: RevisionId { replica: 1, seq: file_seq },
+        path: String::from("notes.txt"),
+        blob_id: String::from("example-blob"),
+        context,
+    };
+
+    println!("File: {}", file_revision.path);
+    println!("File revision: {:?}", file_revision.id);
+    println!("Blob: {}", file_revision.blob_id);
+    println!("Based on client 1 sequence: {}", file_revision.context.get(1));
+
+    let earlier_revision = FileRevision {
+        id: example_revision,
+        path: String::from("notes.txt"),
+        blob_id: String::from("earlier-example-blob"),
+        context: VersionVector::new(),
+    };
+    println!("New file revision supersedes earlier revision: {}", file_revision.supersedes(&earlier_revision));
 }

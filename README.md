@@ -6,7 +6,8 @@ conflicting edits and preventing incomplete uploads from becoming visible.
 
 This project is being built step by step. The current code checks that
 the Rust project is set up and allocates an example revision ID by advancing
-a version vector. It also demonstrates merging knowledge from a peer. Storage,
+a version vector. It also demonstrates merging knowledge from a peer and building
+a file revision record. Storage,
 synchronization, and networking are not implemented yet.
 
 ## What we will build
@@ -57,6 +58,9 @@ Mini iCloud Project/
     src/
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
+        file_revision.rs  File path, blob reference, and revision history
+        file_revision/
+            tests.rs  Replacement and concurrent-edit tests
         version_vector.rs  Known revision sequences for each replica
         version_vector/
             tests.rs  Version-vector behavior and merge-law tests
@@ -88,6 +92,11 @@ After merge, client 2 sequence: 1
 Our history covers peer after merge: true
 Knows the example revision: true
 Knows client 2 revision 2: false
+File: notes.txt
+File revision: RevisionId { replica: 1, seq: 3 }
+Blob: example-blob
+Based on client 1 sequence: 2
+New file revision supersedes earlier revision: true
 ```
 
 The example uses client ID 1 and allocates its next sequence in memory. Persistent
@@ -116,7 +125,7 @@ current histories alone does not establish that a particular file has a conflict
 
 ## Tests
 
-Run the version-vector unit tests with:
+Run all unit tests with:
 
 ```bash
 cargo test
@@ -127,3 +136,26 @@ older information, merge order and grouping, duplicate delivery, revision
 membership, history comparison, and sequence exhaustion. Tests live in
 `src/version_vector/tests.rs` and use Rust's built-in test tools. The sequence
 exhaustion test intentionally expects a panic instead of allowing ID reuse.
+
+Six more tests in `src/file_revision/tests.rs` check later edits by the same or
+another client, independent edits, different file paths, duplicate revisions,
+and a new edit that resolves two conflicting revisions. These tests compare
+metadata only; they do not perform storage or network operations.
+
+## File revision records
+
+A `FileRevision` identifies a revision, its relative file path, the blob containing
+its bytes, and the history the writer knew before the edit. The `context` excludes
+the revision's own ID. Later, it will tell us whether an edit knew about an earlier
+revision of the same file, or whether the revisions were made independently.
+
+The current example uses `notes.txt` and a placeholder blob ID, `example-blob`.
+It does not read or write that file, create a blob, or publish the revision.
+Path validation and blob storage will be added before accepting real uploads.
+
+`FileRevision::supersedes` checks whether an edit replaces an earlier revision:
+both must use the same path, and the edit's context must include the earlier ID.
+For example, a `notes.txt` revision (1, 3) with context {1: 2} supersedes revision
+(1, 1) of `notes.txt`, but does not replace a revision of another file. This only
+compares metadata; it does not remove records or blobs. Independent revisions of
+the same path must both be retained when neither supersedes the other.
