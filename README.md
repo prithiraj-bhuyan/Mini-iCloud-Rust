@@ -5,8 +5,9 @@ keep a folder in sync between two clients through one server, while preserving
 conflicting edits and preventing incomplete uploads from becoming visible.
 
 This project is being built step by step. The current code checks that
-the Rust project is set up and prints an example revision ID. Storage, synchronization, and networking are not
-implemented yet.
+the Rust project is set up and allocates an example revision ID by advancing
+a version vector. It also demonstrates merging knowledge from a peer. Storage,
+synchronization, and networking are not implemented yet.
 
 ## What we will build
 
@@ -56,6 +57,9 @@ Mini iCloud Project/
     src/
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
+        version_vector.rs  Known revision sequences for each replica
+        version_vector/
+            tests.rs  Version-vector behavior and merge-law tests
 ```
 
 New modules will be added when we implement them, rather than creating empty
@@ -76,10 +80,50 @@ Expected output:
 ```text
 Mini iCloud: project setup is ready.
 Example revision: RevisionId { replica: 1, seq: 1 }
+Known sequence for client 1: 1
+Our history covers peer before merge: false
+Peer history covers ours before merge: true
+After merge, client 1 sequence: 2
+After merge, client 2 sequence: 1
+Our history covers peer after merge: true
+Knows the example revision: true
+Knows client 2 revision 2: false
 ```
 
-The example ID is hard-coded for this setup step. Revision allocation and persistent
-client identities will be added later.
+The example uses client ID 1 and allocates its next sequence in memory. Persistent
+client identities and revision storage will be added later. The version vector now
+supports creating an empty value, reading entries, incrementing a sequence, and
+merging known prefixes with a maximum per replica, and checking whether a revision
+is covered by a known prefix. Revision sequences start at 1; sequence zero is
+not a valid revision. The peer example starts with
+client 1 at sequence 2 and client 2 at sequence 1. Merging summaries does not
+transfer file contents or revision records; the later sync layer must ensure
+those revisions are available before advertising them as known. Restarting this
+setup example resets its in-memory state; it must not be used as a persistent
+revision allocator yet.
 
 No server is started and no user files are read or synced by this command yet.
 Dependencies and server/client commands will be documented as they are added.
+
+## Comparing histories
+
+`contains` checks one revision ID. `covers` checks whether one vector includes
+every revision summarized by another. If both vectors cover each other, they
+represent the same history. If neither covers the other, the histories are
+concurrent. Later, revisions of the same file will carry history information so
+we can distinguish a later edit from a concurrent edit. Comparing two clients'
+current histories alone does not establish that a particular file has a conflict.
+
+## Tests
+
+Run the version-vector unit tests with:
+
+```bash
+cargo test
+```
+
+The ten tests cover empty histories, independent sequences, merging newer and
+older information, merge order and grouping, duplicate delivery, revision
+membership, history comparison, and sequence exhaustion. Tests live in
+`src/version_vector/tests.rs` and use Rust's built-in test tools. The sequence
+exhaustion test intentionally expects a panic instead of allowing ID reuse.

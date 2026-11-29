@@ -1,10 +1,32 @@
 mod revision;
+mod version_vector;
 
 use crate::revision::RevisionId;
+use crate::version_vector::VersionVector;
 
 fn main() {
     println!("Mini iCloud: project setup is ready.");
 
-    let example_revision = RevisionId { replica: 1, seq: 1 };
+    let mut known_revisions = VersionVector::new();
+    let seq = known_revisions.increment(1);
+    let example_revision = RevisionId { replica: 1, seq };
     println!("Example revision: {:?}", example_revision);
+    println!("Known sequence for client 1: {}", known_revisions.get(1));
+
+    let mut peer_version = VersionVector::new();
+    peer_version.increment(1);
+    peer_version.increment(1);
+    peer_version.increment(2);
+
+    println!("Our history covers peer before merge: {}", known_revisions.covers(&peer_version));
+    println!("Peer history covers ours before merge: {}", peer_version.covers(&known_revisions));
+
+    known_revisions.merge(&peer_version);
+    println!("After merge, client 1 sequence: {}", known_revisions.get(1));
+    println!("After merge, client 2 sequence: {}", known_revisions.get(2));
+    println!("Our history covers peer after merge: {}", known_revisions.covers(&peer_version));
+
+    println!("Knows the example revision: {}", known_revisions.contains(example_revision));
+    let missing_revision = RevisionId { replica: 2, seq: 2 };
+    println!("Knows client 2 revision 2: {}", known_revisions.contains(missing_revision));
 }
