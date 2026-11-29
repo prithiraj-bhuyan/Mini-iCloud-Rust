@@ -7,8 +7,8 @@ conflicting edits and preventing incomplete uploads from becoming visible.
 This project is being built step by step. The current code checks that
 the Rust project is set up and allocates an example revision ID by advancing
 a version vector. It also demonstrates merging knowledge from a peer and building
-a file revision record. Storage,
-synchronization, and networking are not implemented yet.
+a file revision record. It can open the blob directory and store sample bytes
+under their content ID. Synchronization and networking are not implemented yet.
 
 ## What we will build
 
@@ -76,6 +76,9 @@ Mini iCloud Project/
     README.md        Scope, build order, and run instructions
     .gitignore       Generated files and local runtime data to exclude from Git
     src/
+        blob_store.rs  Content-based IDs, staged writes, and verified reads
+        blob_store/
+            tests.rs  Storage, validation, corruption, and concurrent-write tests
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
         file_index.rs  In-memory revision history and duplicate checks
@@ -124,6 +127,11 @@ Stored revisions: 2
 Inserted duplicate revision: false
 Current revisions for notes.txt: 1
 Current revision ID: RevisionId { replica: 1, seq: 3 }
+Blob storage directory: data/blobs
+Content-based blob ID: b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
+Stored blob ID: b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
+Read blob bytes: 11
+Read matches original: true
 ```
 
 The example uses client ID 1 and allocates its next sequence in memory. Persistent
@@ -138,7 +146,11 @@ those revisions are available before advertising them as known. Restarting this
 setup example resets its in-memory state; it must not be used as a persistent
 revision allocator yet.
 
-No server is started and no user files are read or synced by this command yet.
+The command creates `data/blobs` relative to the working directory if needed.
+Existing contents are left in place, and `/data/` is excluded from Git.
+The command stores the sample bytes `hello world` in that directory, using the
+printed hash as the filename. Repeating the command reuses the existing blob
+without overwriting it. No server is started and no user files are read or synced.
 Dependencies and server/client commands will be documented as they are added.
 
 ## Comparing histories
@@ -212,4 +224,53 @@ reused IDs, invalid metadata, out-of-order records, concurrent edits, resolution
 and separate file paths. The index can store records out of order, but this does
 not mark their dependencies as received or their blobs as available. The sync
 and publication layers still need to enforce those requirements. There are now
-24 unit tests across the three test modules.
+24 metadata unit tests across those three modules.
+
+## Blob storage
+
+`BlobStore` owns the path to its storage directory. Its constructor creates
+missing directories and returns an I/O error if initialization fails. Opening
+an existing directory does not clear or rewrite it.
+
+`BlobStore::id_for` borrows a byte slice and returns its SHA-256 digest as a
+64-character lowercase hexadecimal string, using the `sha2` crate. The ID depends
+on the contents, not the original filename or client. This computes a name only;
+it does not save a blob. The example hashes `hello world` in memory. Cargo will
+fetch the new dependency and update `Cargo.lock` when it is next built.
+
+`put` stages bytes in a `tempfile::NamedTempFile` inside the blob directory,
+writes them completely, and calls `sync_all` on the staged file. It then creates
+a hard link at the final hash-based name. A hard link adds a second name for the
+same file; it does not copy bytes or replace an existing destination. This keeps
+incomplete writes out of the final name and handles competing writers through
+the filesystem operation rather than a check-then-create sequence.
+
+If the destination already exists, its bytes must match exactly. A mismatch
+returns an error without overwriting the existing blob. The temporary name is
+removed, then the containing directory is synchronized before returning the ID.
+An error after linking may leave a valid final blob; retries remain safe. A
+process crash can leave an unused temporary file, which is not a published blob.
+
+This implementation targets trusted local macOS/Linux directories on filesystems
+that support hard links and directory synchronization. It currently takes all
+bytes in memory and does blocking I/O; a future async server must run it outside
+its async worker threads. Directory initialization durability, cleanup of crash
+leftovers, revision publication, and crash tests still need separate work.
+Storing a blob does not commit any metadata or make it a current file revision.
+
+`get(blob_id)` accepts exactly 64 lowercase hexadecimal characters before
+joining an ID to the storage root. This rejects absolute paths, separators,
+and parent-directory traversal in the supplied ID. The storage directory itself
+is assumed to be trusted, not modified by other applications or untrusted users.
+It reads the bytes and verifies their SHA-256 digest before returning them.
+Malformed IDs return `InvalidInput`, missing files return `NotFound`, and changed
+contents return `InvalidData`. Binary data stays a `Vec<u8>`; it is not decoded
+as text. Reads currently load the entire blob into memory.
+
+Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
+directories. They cover reopening storage, a known SHA-256 digest, binary and
+empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
+corrupted reads, and refusing to overwrite unexpected existing contents. There
+are now 34 unit tests in total. The concurrent-write test uses two threads and a
+barrier to begin their writes together. These tests do not simulate process
+crashes or power loss; those remain separate work.

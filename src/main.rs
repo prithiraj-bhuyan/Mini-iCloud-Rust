@@ -1,8 +1,12 @@
+mod blob_store;
 mod file_index;
 mod file_revision;
 mod revision;
 mod version_vector;
 
+use std::path::PathBuf;
+
+use crate::blob_store::BlobStore;
 use crate::file_index::FileIndex;
 use crate::file_revision::FileRevision;
 use crate::revision::RevisionId;
@@ -69,6 +73,29 @@ fn main() -> Result<(), String> {
     for revision in current_revisions {
         println!("Current revision ID: {:?}", revision.id);
     }
+
+    let blob_store = match BlobStore::new(PathBuf::from("data/blobs")) {
+        Ok(store) => store,
+        Err(error) => return Err(error.to_string()),
+    };
+    println!("Blob storage directory: {}", blob_store.root().display());
+
+    let example_contents = b"hello world";
+    let example_blob_id = BlobStore::id_for(example_contents);
+    println!("Content-based blob ID: {}", example_blob_id);
+
+    let stored_blob_id = match blob_store.put(example_contents) {
+        Ok(blob_id) => blob_id,
+        Err(error) => return Err(error.to_string()),
+    };
+    println!("Stored blob ID: {}", stored_blob_id);
+
+    let read_contents = match blob_store.get(&stored_blob_id) {
+        Ok(contents) => contents,
+        Err(error) => return Err(error.to_string()),
+    };
+    println!("Read blob bytes: {}", read_contents.len());
+    println!("Read matches original: {}", read_contents.as_slice() == example_contents);
 
     Ok(())
 }
