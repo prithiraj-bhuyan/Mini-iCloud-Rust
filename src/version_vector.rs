@@ -50,6 +50,15 @@ impl VersionVector {
         true
     }
 
+    /// Copy the nonzero entries in replica-ID order without exposing the private map.
+    pub fn entries(&self) -> Vec<(ReplicaId, u64)> {
+        let mut result = Vec::new();
+        for (replica, seq) in &self.entries {
+            result.push((*replica, *seq));
+        }
+        result
+    }
+
     /// Return the last known sequence, or zero if this replica has no entry.
     pub fn get(&self, replica: ReplicaId) -> u64 {
         match self.entries.get(&replica) {

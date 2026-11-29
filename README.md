@@ -81,6 +81,7 @@ Mini iCloud Project/
             tests.rs  Storage, validation, corruption, and concurrent-write tests
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
+        metadata_store.rs  SQLite connection and revision tables
         file_index.rs  In-memory revision history and duplicate checks
         file_index/
             tests.rs  Duplicate handling and current-version selection tests
@@ -122,6 +123,8 @@ File: notes.txt
 File revision: RevisionId { replica: 1, seq: 3 }
 Blob: example-blob
 Based on client 1 sequence: 2
+Context entry: client 1, sequence 2
+Context entry: client 2, sequence 1
 New file revision supersedes earlier revision: true
 Stored revisions: 2
 Inserted duplicate revision: false
@@ -132,6 +135,7 @@ Content-based blob ID: b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace
 Stored blob ID: b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
 Read blob bytes: 11
 Read matches original: true
+Saved revisions in database: 0
 ```
 
 The example uses client ID 1 and allocates its next sequence in memory. Persistent
@@ -271,6 +275,31 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 34 unit tests in total. The concurrent-write test uses two threads and a
+are now 35 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
+
+## Persistent metadata
+
+`MetadataStore::open` creates or opens `data/metadata.sqlite`. The demo initializes
+the data directory through `BlobStore` first. SQLite is provided through the
+`rusqlite` crate with its bundled feature, so no separate database server is needed.
+
+Two tables are created together in a transaction. `revisions` holds each revision's
+ID, path, and blob ID. `revision_context` holds one row per entry in its history
+vector, linked back to the revision with a foreign key. A revision ID is unique
+across all paths. Sequence numbers use decimal text because SQLite integers are
+signed, while our revision sequences are `u64`. The later save/load code will
+convert these values explicitly; SQL text order is not revision order.
+
+`revision_count` reads the number of saved rows. It is zero for the initial demo:
+we have not implemented saving or loading revisions yet, and the in-memory index
+is not automatically persisted. Opening an existing database does not clear it.
+Persistent replica identities, transactional revision publication, and crash
+recovery still need to be implemented. Database setup uses blocking calls and
+will need a suitable owner outside Tokio's async workers when networking is added.
+
+`VersionVector::entries()` returns an owned vector of `(replica, sequence)` pairs
+in replica-ID order. The database save code will use these pairs to write the
+context rows. Modifying the returned vector does not change the original
+history. A focused unit test covers that isolation and the ordering.

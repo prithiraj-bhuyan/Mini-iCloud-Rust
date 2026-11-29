@@ -180,3 +180,20 @@ fn exhausted_sequence_is_rejected_instead_of_wrapping() {
 
     version.increment(1);
 }
+
+#[test]
+fn entries_returns_an_owned_snapshot_in_replica_order() {
+    let mut version = VersionVector::new();
+    assert!(version.entries().is_empty());
+    version.increment(2);
+    version.increment(1);
+    version.increment(1);
+
+    let mut snapshot = version.entries();
+    assert_eq!(snapshot, vec![(1, 2), (2, 1)]);
+
+    snapshot.clear();
+    assert_eq!(version.get(1), 2);
+    assert_eq!(version.get(2), 1);
+    assert_eq!(version.entries(), vec![(1, 2), (2, 1)]);
+}

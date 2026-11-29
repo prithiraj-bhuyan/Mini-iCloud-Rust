@@ -1,14 +1,16 @@
 mod blob_store;
 mod file_index;
 mod file_revision;
+mod metadata_store;
 mod revision;
 mod version_vector;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::blob_store::BlobStore;
 use crate::file_index::FileIndex;
 use crate::file_revision::FileRevision;
+use crate::metadata_store::MetadataStore;
 use crate::revision::RevisionId;
 use crate::version_vector::VersionVector;
 
@@ -52,6 +54,9 @@ fn main() -> Result<(), String> {
     println!("File revision: {:?}", file_revision.id);
     println!("Blob: {}", file_revision.blob_id);
     println!("Based on client 1 sequence: {}", file_revision.context.get(1));
+    for (replica, seq) in file_revision.context.entries() {
+        println!("Context entry: client {}, sequence {}", replica, seq);
+    }
 
     let earlier_revision = FileRevision {
         id: example_revision,
@@ -96,6 +101,16 @@ fn main() -> Result<(), String> {
     };
     println!("Read blob bytes: {}", read_contents.len());
     println!("Read matches original: {}", read_contents.as_slice() == example_contents);
+
+    let metadata_store = match MetadataStore::open(Path::new("data/metadata.sqlite")) {
+        Ok(store) => store,
+        Err(error) => return Err(error.to_string()),
+    };
+    let saved_revisions = match metadata_store.revision_count() {
+        Ok(count) => count,
+        Err(error) => return Err(error.to_string()),
+    };
+    println!("Saved revisions in database: {}", saved_revisions);
 
     Ok(())
 }
