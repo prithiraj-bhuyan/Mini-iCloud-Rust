@@ -1,12 +1,14 @@
+mod file_index;
 mod file_revision;
 mod revision;
 mod version_vector;
 
+use crate::file_index::FileIndex;
 use crate::file_revision::FileRevision;
 use crate::revision::RevisionId;
 use crate::version_vector::VersionVector;
 
-fn main() {
+fn main() -> Result<(), String> {
     println!("Mini iCloud: project setup is ready.");
 
     let mut known_revisions = VersionVector::new();
@@ -54,4 +56,19 @@ fn main() {
         context: VersionVector::new(),
     };
     println!("New file revision supersedes earlier revision: {}", file_revision.supersedes(&earlier_revision));
+
+    let mut file_index = FileIndex::new();
+    file_index.add_revision(earlier_revision)?;
+    file_index.add_revision(file_revision.clone())?;
+    let inserted_duplicate = file_index.add_revision(file_revision)?;
+    println!("Stored revisions: {}", file_index.len());
+    println!("Inserted duplicate revision: {}", inserted_duplicate);
+
+    let current_revisions = file_index.current_revisions("notes.txt");
+    println!("Current revisions for notes.txt: {}", current_revisions.len());
+    for revision in current_revisions {
+        println!("Current revision ID: {:?}", revision.id);
+    }
+
+    Ok(())
 }

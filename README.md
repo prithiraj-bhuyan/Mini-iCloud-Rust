@@ -45,8 +45,28 @@ edits can happen offline; publishing them to the server requires a connection.
 8. Add automatic folder monitoring or chunked transfers if time permits.
 
 We will start with manual sync and whole-file transfers. The first demo can run
-on one computer using a server process and two client folders. Server replication,
-accounts, and a graphical interface are outside the initial scope.
+on one computer using a server process and two client folders. Server replication
+and accounts are outside the initial scope. A browser demo will be added after
+the Rust backend is complete and tested.
+
+## Planned browser demo
+
+Build the full Rust backend first, continuing one small piece at a time. Add a
+basic HTML/CSS/JavaScript interface at the end. The interface will use the same
+backend operations as the command-line clients; storage, conflict handling, and
+sync rules will stay in Rust.
+
+The demo should support uploads, file and folder views, text editing, deletion,
+and drag-and-drop where practical. Two tabs will represent separate clients,
+with separate local folders, revision histories, and sync state. They must show
+actual synchronization rather than two views of the same server state.
+
+Design backend operations so both interfaces can list files and revisions,
+read content, save edits, delete files, resolve conflicts, and inspect sync status.
+Provide per-client pause/resume controls and activity events so the demo can show
+offline edits, catch-up, and conflict resolution. These are planned capabilities,
+not features implemented by the current setup code. Folder upload is a sequence
+of file operations unless we explicitly add folder-level transactions later.
 
 ## Current structure
 
@@ -58,6 +78,9 @@ Mini iCloud Project/
     src/
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
+        file_index.rs  In-memory revision history and duplicate checks
+        file_index/
+            tests.rs  Duplicate handling and current-version selection tests
         file_revision.rs  File path, blob reference, and revision history
         file_revision/
             tests.rs  Replacement and concurrent-edit tests
@@ -97,6 +120,10 @@ File revision: RevisionId { replica: 1, seq: 3 }
 Blob: example-blob
 Based on client 1 sequence: 2
 New file revision supersedes earlier revision: true
+Stored revisions: 2
+Inserted duplicate revision: false
+Current revisions for notes.txt: 1
+Current revision ID: RevisionId { replica: 1, seq: 3 }
 ```
 
 The example uses client ID 1 and allocates its next sequence in memory. Persistent
@@ -159,3 +186,30 @@ For example, a `notes.txt` revision (1, 3) with context {1: 2} supersedes revisi
 (1, 1) of `notes.txt`, but does not replace a revision of another file. This only
 compares metadata; it does not remove records or blobs. Independent revisions of
 the same path must both be retained when neither supersedes the other.
+
+## In-memory file index
+
+`FileIndex` keeps a vector of immutable revision records, including old and
+concurrent revisions. `len` counts the full history, not the number of paths or
+current versions. `current_revisions(path)` borrows the records for that path
+that no stored revision supersedes. A missing path returns an empty vector.
+Multiple results mean concurrent edits, so no version is silently chosen over
+another. Result order follows stored history and does not rank revisions.
+This query does not delete old records or access file contents.
+
+`add_revision` returns `Ok(true)` for a new record and `Ok(false)` for an identical
+record already stored. Reusing an ID with different metadata returns an error
+without changing the index. Sequence zero and a context that includes its own
+revision are also rejected. These checks do not yet validate paths, blob
+existence, or the completeness of the revision's dependencies.
+
+Adding a record does not update a version vector or write any file. Sync code
+will manage applied-history prefixes separately, so receiving a later record
+alone cannot make the client claim it has received all earlier revisions.
+
+Eight file-index tests in `src/file_index/tests.rs` cover duplicate delivery,
+reused IDs, invalid metadata, out-of-order records, concurrent edits, resolution,
+and separate file paths. The index can store records out of order, but this does
+not mark their dependencies as received or their blobs as available. The sync
+and publication layers still need to enforce those requirements. There are now
+24 unit tests across the three test modules.
