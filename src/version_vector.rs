@@ -17,6 +17,17 @@ impl VersionVector {
         }
     }
 
+    /// Rebuild known prefixes from saved entries. Reverses what entries does.
+    pub fn from_entries(entries: &[(ReplicaId, u64)]) -> Self {
+        let mut version = Self::new();
+        for &(replica, seq) in entries {
+            if seq > version.get(replica) {
+                version.entries.insert(replica, seq);
+            }
+        }
+        version
+    }
+
     /// Advance this replica's sequence and return the new number.
     pub fn increment(&mut self, replica: ReplicaId) -> u64 {
         let current_seq = self.get(replica);

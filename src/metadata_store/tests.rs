@@ -1,0 +1,261 @@
+use super::MetadataStore;
+use crate::blob_store::BlobStore;
+use crate::file_revision::FileRevision;
+use crate::file_index::FileIndex;
+use crate::revision::RevisionId;
+use crate::version_vector::VersionVector;
+
+fn example_revision() -> FileRevision {
+    let mut context = VersionVector::new();
+    context.increment(1);
+    context.increment(1);
+    context.increment(2);
+
+    FileRevision {
+        id: RevisionId { replica: 1, seq: 3 },
+        path: String::from("notes.txt"),
+        blob_id: BlobStore::id_for(b"saved notes"),
+        context,
+    }
+}
+
+#[test]
+fn revision_and_context_survive_reopening() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let revision = example_revision();
+    let independent = FileRevision {
+        id: RevisionId { replica: 2, seq: 1 },
+        path: String::from("other.txt"),
+        blob_id: BlobStore::id_for(b"other notes"),
+        context: VersionVector::new(),
+    };
+    let mut store = MetadataStore::open(&path).unwrap();
+    assert!(store.load_revisions().unwrap().is_empty());
+
+    store.insert_revision(&revision).unwrap();
+    store.insert_revision(&independent).unwrap();
+    drop(store);
+
+    let mut reopened = MetadataStore::open(&path).unwrap();
+    let loaded = reopened.load_revisions().unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert!(loaded.contains(&revision));
+    assert!(loaded.contains(&independent));
+    assert_eq!(reopened.revision_count().unwrap(), 2);
+}
+
+#[test]
+fn duplicate_id_cannot_overwrite_saved_metadata() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    let original = example_revision();
+    store.insert_revision(&original).unwrap();
+
+    assert!(store.insert_revision(&original).is_err());
+    let mut changed = original.clone();
+    changed.blob_id = BlobStore::id_for(b"different notes");
+    changed.context.increment(2);
+    assert!(store.insert_revision(&changed).is_err());
+
+    assert_eq!(store.revision_count().unwrap(), 1);
+    let saved_blob: String = store.connection.query_row(
+        "SELECT blob_id FROM revisions", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(saved_blob, original.blob_id);
+    let saved_seq: String = store.connection.query_row(
+        "SELECT known_seq FROM revision_context WHERE known_replica = 2",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(saved_seq, "1");
+}
+
+#[test]
+fn failed_context_insert_rolls_back_the_whole_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    let revision = example_revision();
+
+    // Fail on the second context entry, after earlier inserts have succeeded.
+    store.connection.execute_batch(
+        "CREATE TEMP TRIGGER fail_context_insert
+         BEFORE INSERT ON revision_context
+         WHEN NEW.known_replica = 2
+         BEGIN
+             SELECT RAISE(ABORT, 'test context failure');
+         END;",
+    ).unwrap();
+
+    assert!(store.insert_revision(&revision).is_err());
+    assert_eq!(store.revision_count().unwrap(), 0);
+    let context_count: i64 = store.connection.query_row(
+        "SELECT COUNT(*) FROM revision_context", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(context_count, 0);
+
+    store.connection.execute_batch("DROP TRIGGER fail_context_insert;").unwrap();
+    store.insert_revision(&revision).unwrap();
+    assert_eq!(store.revision_count().unwrap(), 1);
+    let context_count: i64 = store.connection.query_row(
+        "SELECT COUNT(*) FROM revision_context", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(context_count, 2);
+}
+
+#[test]
+fn loading_preserves_the_full_sequence_range() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    // A boundary fixture avoids creating billions of earlier revisions.
+    let revision = FileRevision {
+        id: RevisionId { replica: u32::MAX, seq: u64::MAX },
+        path: String::from("large-sequence.txt"),
+        blob_id: BlobStore::id_for(b"boundary notes"),
+        context: VersionVector::from_entries(&[(u32::MAX, u64::MAX - 1), (1, u64::MAX)]),
+    };
+    store.insert_revision(&revision).unwrap();
+    drop(store);
+
+    let mut reopened = MetadataStore::open(&path).unwrap();
+    assert_eq!(reopened.load_revisions().unwrap(), vec![revision]);
+}
+
+#[test]
+fn invalid_saved_sequences_return_errors_without_breaking_later_reads() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    let revision = example_revision();
+    store.insert_revision(&revision).unwrap();
+
+    let invalid_sequences = ["not a number", "-1", "18446744073709551616"];
+    for invalid in invalid_sequences {
+        // Damage a context value, then repair it after checking the error.
+        store.connection.execute(
+            "UPDATE revision_context SET known_seq = ?1 WHERE known_replica = 2",
+            [invalid],
+        ).unwrap();
+        assert!(matches!(
+            store.load_revisions(),
+            Err(rusqlite::Error::FromSqlConversionFailure(..))
+        ));
+        store.connection.execute(
+            "UPDATE revision_context SET known_seq = '1' WHERE known_replica = 2",
+            [],
+        ).unwrap();
+    }
+
+    // This separate record has no context rows referring to its sequence.
+    let independent = FileRevision {
+        id: RevisionId { replica: 3, seq: 1 },
+        path: String::from("independent.txt"),
+        blob_id: BlobStore::id_for(b"independent notes"),
+        context: VersionVector::new(),
+    };
+    store.insert_revision(&independent).unwrap();
+    for invalid in invalid_sequences {
+        store.connection.execute(
+            "UPDATE revisions SET seq = ?1 WHERE replica = 3",
+            [invalid],
+        ).unwrap();
+        assert!(matches!(
+            store.load_revisions(),
+            Err(rusqlite::Error::FromSqlConversionFailure(..))
+        ));
+        store.connection.execute(
+            "UPDATE revisions SET seq = '1' WHERE replica = 3", [],
+        ).unwrap();
+    }
+
+    let loaded = store.load_revisions().unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert!(loaded.contains(&revision));
+    assert!(loaded.contains(&independent));
+}
+
+#[test]
+fn rebuilding_index_after_reopening_preserves_conflicts() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    let base = FileRevision {
+        id: RevisionId { replica: 1, seq: 1 },
+        path: String::from("notes.txt"),
+        blob_id: BlobStore::id_for(b"original notes"),
+        context: VersionVector::new(),
+    };
+    let first_edit = FileRevision {
+        id: RevisionId { replica: 1, seq: 2 },
+        path: String::from("notes.txt"),
+        blob_id: BlobStore::id_for(b"first edit"),
+        context: VersionVector::from_entries(&[(1, 1)]),
+    };
+    let second_edit = FileRevision {
+        id: RevisionId { replica: 2, seq: 1 },
+        path: String::from("notes.txt"),
+        blob_id: BlobStore::id_for(b"second edit"),
+        context: VersionVector::from_entries(&[(1, 1)]),
+    };
+
+    // Both edits saw the original, but neither saw the other edit.
+    store.insert_revision(&second_edit).unwrap();
+    store.insert_revision(&first_edit).unwrap();
+    store.insert_revision(&base).unwrap();
+    drop(store);
+
+    let mut reopened = MetadataStore::open(&path).unwrap();
+    let loaded = reopened.load_revisions().unwrap();
+    let mut restored = FileIndex::new();
+    for revision in loaded {
+        restored.add_revision(revision).unwrap();
+    }
+
+    assert_eq!(restored.len(), 3);
+    let mut current_ids = Vec::new();
+    for revision in restored.current_revisions("notes.txt") {
+        current_ids.push((revision.id.replica, revision.id.seq));
+    }
+    current_ids.sort();
+    assert_eq!(current_ids, vec![(1, 2), (2, 1)]);
+}
+
+#[test]
+fn published_file_can_be_read_after_reopening_both_stores() {
+    let directory = tempfile::tempdir().unwrap();
+    let blob_path = directory.path().join("blobs");
+    let metadata_path = directory.path().join("metadata.sqlite");
+    let blob_store = BlobStore::new(blob_path.clone()).unwrap();
+    let mut metadata_store = MetadataStore::open(&metadata_path).unwrap();
+    let contents = b"notes saved before restart";
+
+    let blob_id = blob_store.put(contents).unwrap();
+    let revision = FileRevision {
+        id: RevisionId { replica: 1, seq: 1 },
+        path: String::from("notes.txt"),
+        blob_id,
+        context: VersionVector::new(),
+    };
+    let mut index = FileIndex::new();
+    index.add_revision(revision.clone()).unwrap();
+    metadata_store.insert_revision(&revision).unwrap();
+    drop(index);
+    drop(metadata_store);
+    drop(blob_store);
+
+    let reopened_blobs = BlobStore::new(blob_path).unwrap();
+    let mut reopened_metadata = MetadataStore::open(&metadata_path).unwrap();
+    let mut restored_index = FileIndex::new();
+    for saved in reopened_metadata.load_revisions().unwrap() {
+        restored_index.add_revision(saved).unwrap();
+    }
+
+    let current = restored_index.current_revisions("notes.txt");
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0], &revision);
+    // Find the bytes using the recovered metadata, not the original blob ID.
+    let recovered_contents = reopened_blobs.get(&current[0].blob_id).unwrap();
+    assert_eq!(recovered_contents.as_slice(), contents);
+}

@@ -106,7 +106,7 @@ cd '/Users/prithirajbhuyan/Desktop/Projects/Rust/Mini iCloud Project'
 cargo run
 ```
 
-Expected output:
+Expected output with a fresh database:
 
 ```text
 Mini iCloud: project setup is ready.
@@ -136,10 +136,15 @@ Stored blob ID: b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
 Read blob bytes: 11
 Read matches original: true
 Saved revisions in database: 0
+Restored revisions in file index: 0
+Restored current revisions for notes.txt: 0
+Created sample revision: true
+Published revisions in file index: 1
+Published notes.txt bytes: 11
 ```
 
 The example uses client ID 1 and allocates its next sequence in memory. Persistent
-client identities and revision storage will be added later. The version vector now
+client identities and the write path that publishes revisions will be added later. The version vector now
 supports creating an empty value, reading entries, incrementing a sequence, and
 merging known prefixes with a maximum per replica, and checking whether a revision
 is covered by a known prefix. Revision sequences start at 1; sequence zero is
@@ -275,7 +280,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 35 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 44 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -292,14 +297,63 @@ across all paths. Sequence numbers use decimal text because SQLite integers are
 signed, while our revision sequences are `u64`. The later save/load code will
 convert these values explicitly; SQL text order is not revision order.
 
-`revision_count` reads the number of saved rows. It is zero for the initial demo:
-we have not implemented saving or loading revisions yet, and the in-memory index
-is not automatically persisted. Opening an existing database does not clear it.
-Persistent replica identities, transactional revision publication, and crash
-recovery still need to be implemented. Database setup uses blocking calls and
-will need a suitable owner outside Tokio's async workers when networking is added.
+`revision_count` reads the number of saved rows before the sample is inserted.
+Opening an existing database does not clear it. The demo now saves and loads one
+sample revision; the earlier in-memory examples are not persisted. Persistent
+replica identities, general edit publication, and full crash recovery still need
+to be implemented. Database setup uses blocking calls and will need a suitable
+owner outside Tokio's async workers when networking is added.
 
 `VersionVector::entries()` returns an owned vector of `(replica, sequence)` pairs
 in replica-ID order. The database save code will use these pairs to write the
 context rows. Modifying the returned vector does not change the original
 history. A focused unit test covers that isolation and the ordering.
+
+The metadata-store tests check that revisions and their contexts survive reopening,
+duplicate IDs cannot overwrite records, and a failed context insert rolls back the
+whole revision. The rollback test uses a temporary SQLite trigger to force an error
+on the second context entry, then removes it and checks that a retry succeeds.
+
+`VersionVector::from_entries` rebuilds a vector from saved `(replica, sequence)`
+pairs. It keeps the largest sequence for each replica and omits zeros. These
+pairs describe already known prefixes; this method does not check whether the
+corresponding revision records are present. Tests cover duplicate entries, zeros,
+and restoring the full `u64` range without repeated increments.
+
+`MetadataStore::load_revisions` reads all saved revisions and rebuilds each
+context with `VersionVector::from_entries`. A read transaction keeps the revision
+rows and context rows in one consistent snapshot. Invalid sequence text returns
+an error instead of being replaced with zero. The returned records have no
+guaranteed causal order; rebuilding the file index will use its order-independent
+revision logic. This method loads metadata only, not file bytes or a sync clock.
+
+Loading tests compare complete revisions after reopening, including empty and
+nonempty contexts. They cover the largest replica and sequence numbers and
+malformed sequence text in both tables. After repairing deliberately damaged
+values, a later read must succeed with the original records.
+
+At startup the example now loads saved metadata and passes each record through
+`FileIndex::add_revision` to rebuild a separate index. Its checks reject zero
+sequences and contexts containing their own revision ID. Current versions are
+then derived from the restored history, keeping concurrent edits. A test checks
+that two concurrent edits remain current after closing and reopening the database.
+Restoring metadata does not yet verify every blob or rebuild the client's sync
+clock. The demo reads the current `notes.txt` blobs through the restored metadata
+and verifies their hashes using `BlobStore::get`.
+
+For an empty database, the demo inserts revision `(1, 1)` for `notes.txt`, pointing
+to the already stored `hello world` blob. It validates a candidate index, commits
+the revision and context, then replaces the live index. If metadata insertion
+fails, the live index is unchanged; the complete unreferenced blob may remain.
+This ordering avoids publishing metadata before its blob has been stored. The
+blob and database are separate storage operations, not one shared transaction.
+
+On a second run, the saved and restored counts are 1 and `Created sample revision`
+is false. The final published count remains 1 and the file still has 11 bytes.
+This fixed sample ID is used only for seeding an empty demo database, not for
+allocating IDs for future edits.
+
+A storage integration test saves a blob and its revision, closes both stores,
+reopens them, and rebuilds the file index. It then reads the original bytes using
+the blob ID recovered from the current revision. This checks normal restart
+recovery across both stores; it does not simulate a crash or power loss.

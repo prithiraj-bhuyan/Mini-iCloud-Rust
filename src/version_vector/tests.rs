@@ -197,3 +197,23 @@ fn entries_returns_an_owned_snapshot_in_replica_order() {
     assert_eq!(version.get(2), 1);
     assert_eq!(version.entries(), vec![(1, 2), (2, 1)]);
 }
+
+#[test]
+fn rebuilding_entries_keeps_largest_sequences_and_omits_zeros() {
+    let version = VersionVector::from_entries(&[(2, 1), (1, 5), (1, 3), (3, 0)]);
+
+    assert_eq!(version.entries(), vec![(1, 5), (2, 1)]);
+    assert_eq!(VersionVector::from_entries(&[]), VersionVector::new());
+}
+
+#[test]
+fn entries_round_trip_without_losing_large_sequences() {
+    let mut original = VersionVector::new();
+    original.increment(2);
+    original.entries.insert(1, u64::MAX);
+
+    let restored = VersionVector::from_entries(&original.entries());
+
+    assert_eq!(restored, original);
+    assert!(restored.contains(RevisionId { replica: 1, seq: u64::MAX }));
+}

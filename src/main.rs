@@ -102,7 +102,7 @@ fn main() -> Result<(), String> {
     println!("Read blob bytes: {}", read_contents.len());
     println!("Read matches original: {}", read_contents.as_slice() == example_contents);
 
-    let metadata_store = match MetadataStore::open(Path::new("data/metadata.sqlite")) {
+    let mut metadata_store = match MetadataStore::open(Path::new("data/metadata.sqlite")) {
         Ok(store) => store,
         Err(error) => return Err(error.to_string()),
     };
@@ -111,6 +111,51 @@ fn main() -> Result<(), String> {
         Err(error) => return Err(error.to_string()),
     };
     println!("Saved revisions in database: {}", saved_revisions);
+
+    let loaded_revisions = match metadata_store.load_revisions() {
+        Ok(revisions) => revisions,
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut restored_index = FileIndex::new();
+    for revision in loaded_revisions {
+        restored_index.add_revision(revision)?;
+    }
+    println!("Restored revisions in file index: {}", restored_index.len());
+    println!(
+        "Restored current revisions for notes.txt: {}",
+        restored_index.current_revisions("notes.txt").len(),
+    );
+
+    // Seed only an empty demo database. This is not a general revision allocator.
+    let mut created_sample_revision = false;
+    if restored_index.len() == 0 {
+        let revision = FileRevision {
+            id: RevisionId { replica: 1, seq: 1 },
+            path: String::from("notes.txt"),
+            blob_id: stored_blob_id,
+            context: VersionVector::new(),
+        };
+
+        // Check the candidate first, but expose it only after the database commit.
+        let mut updated_index = restored_index.clone();
+        updated_index.add_revision(revision.clone())?;
+        match metadata_store.insert_revision(&revision) {
+            Ok(()) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        restored_index = updated_index;
+        created_sample_revision = true;
+    }
+    println!("Created sample revision: {}", created_sample_revision);
+    println!("Published revisions in file index: {}", restored_index.len());
+
+    for revision in restored_index.current_revisions("notes.txt") {
+        let contents = match blob_store.get(&revision.blob_id) {
+            Ok(contents) => contents,
+            Err(error) => return Err(error.to_string()),
+        };
+        println!("Published notes.txt bytes: {}", contents.len());
+    }
 
     Ok(())
 }
