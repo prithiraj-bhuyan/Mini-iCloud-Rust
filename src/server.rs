@@ -10,19 +10,23 @@ use axum::{Json, Router};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
+use crate::blob_store::BlobStore;
 use crate::file_path;
 use crate::file_revision::FileRevision;
-use crate::local_store::LocalStore;
+use crate::local_store::{ImportError, LocalStore};
 use crate::protocol::{
     ApiError, ErrorCode, FileSummary, Health, Request, Response, MAX_FILE_BYTES, MAX_MESSAGE_BYTES,
+    MAX_SYNC_BATCH,
 };
 use crate::revision::{ReplicaId, RevisionId};
+use crate::sync::SyncControl;
 
 #[derive(Clone)]
 struct ServerState {
     store: Arc<Mutex<LocalStore>>,
     // Bound queued disk operations instead of spawning unlimited blocked workers.
     requests: Arc<Semaphore>,
+    sync: Option<SyncControl>,
 }
 
 struct Failure {
@@ -58,9 +62,14 @@ impl IntoResponse for Failure {
 }
 
 pub fn router(store: LocalStore) -> Router {
+    router_shared(Arc::new(Mutex::new(store)), None)
+}
+
+pub fn router_shared(store: Arc<Mutex<LocalStore>>, sync: Option<SyncControl>) -> Router {
     let state = ServerState {
-        store: Arc::new(Mutex::new(store)),
+        store,
         requests: Arc::new(Semaphore::new(16)),
+        sync,
     };
     Router::new()
         .route("/health", get(health))
@@ -106,7 +115,7 @@ async fn handle(
                     "storage lock is unavailable",
                 )
             })?;
-            execute(&mut store, request)?
+            execute(&mut store, request, state.sync.as_ref())?
         };
         let body = serde_json::to_vec(&response).map_err(|_| {
             Failure::new(
@@ -202,8 +211,141 @@ fn ensure_single(current: &[FileRevision]) -> Result<(), Failure> {
     Ok(())
 }
 
-fn execute(store: &mut LocalStore, request: Request) -> Result<Response, Failure> {
+fn blob_failure(error: std::io::Error) -> Failure {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            Failure::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "blob not found")
+        }
+        std::io::ErrorKind::InvalidInput => Failure::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            "invalid blob ID",
+        ),
+        _ => Failure::storage(error.to_string()),
+    }
+}
+
+fn active_sync(sync: Option<&SyncControl>) -> Result<&SyncControl, Failure> {
+    sync.ok_or_else(|| {
+        Failure::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            "server has no background sync worker",
+        )
+    })
+}
+
+fn execute(
+    store: &mut LocalStore,
+    request: Request,
+    sync: Option<&SyncControl>,
+) -> Result<Response, Failure> {
     match request {
+        Request::Summary => Ok(Response::Summary {
+            known: store.known(),
+        }),
+        Request::Changes { known, limit } => {
+            if limit == 0 || limit > MAX_SYNC_BATCH {
+                return Err(Failure::new(
+                    StatusCode::BAD_REQUEST,
+                    ErrorCode::InvalidRequest,
+                    "change limit must be between 1 and 64",
+                ));
+            }
+            let (revisions, more) = store
+                .changes_since(&known, limit)
+                .map_err(Failure::storage)?;
+            Ok(Response::Changes { revisions, more })
+        }
+        Request::MissingBlobs { blob_ids } => {
+            if blob_ids.len() > MAX_SYNC_BATCH {
+                return Err(Failure::new(
+                    StatusCode::BAD_REQUEST,
+                    ErrorCode::InvalidRequest,
+                    "too many blob IDs",
+                ));
+            }
+            let mut missing = Vec::new();
+            for id in blob_ids {
+                match store.get_blob(&id) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(id),
+                    Err(error) => return Err(blob_failure(error)),
+                }
+            }
+            Ok(Response::MissingBlobs { blob_ids: missing })
+        }
+        Request::GetBlob { blob_id } => {
+            let contents = store.get_blob(&blob_id).map_err(blob_failure)?;
+            if contents.len() > MAX_FILE_BYTES {
+                return Err(Failure::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    ErrorCode::MessageTooLarge,
+                    "blob exceeds network transfer limit",
+                ));
+            }
+            Ok(Response::Blob { blob_id, contents })
+        }
+        Request::PutBlob { blob_id, contents } => {
+            if contents.len() > MAX_FILE_BYTES {
+                return Err(Failure::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    ErrorCode::MessageTooLarge,
+                    "blob exceeds network transfer limit",
+                ));
+            }
+            if BlobStore::id_for(&contents) != blob_id {
+                return Err(Failure::new(
+                    StatusCode::BAD_REQUEST,
+                    ErrorCode::InvalidRequest,
+                    "blob contents do not match their ID",
+                ));
+            }
+            store
+                .put_blob(&contents)
+                .map_err(|error| Failure::storage(error.to_string()))?;
+            Ok(Response::BlobStored { blob_id })
+        }
+        Request::Import { revisions } => {
+            if revisions.len() > MAX_SYNC_BATCH {
+                return Err(Failure::new(
+                    StatusCode::BAD_REQUEST,
+                    ErrorCode::InvalidRequest,
+                    "import batch exceeds 64 records",
+                ));
+            }
+            let added = store.import(&revisions).map_err(|error| match error {
+                ImportError::Invalid(message) => {
+                    Failure::new(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest, message)
+                }
+                ImportError::Storage(message) => Failure::storage(message),
+            })?;
+            Ok(Response::Imported {
+                added,
+                known: store.known(),
+            })
+        }
+        Request::SyncStatus => {
+            let status = match sync {
+                Some(control) => Some(control.status().map_err(Failure::storage)?),
+                None => None,
+            };
+            Ok(Response::SyncStatus { status })
+        }
+        Request::SetSyncPaused { paused } => {
+            let control = active_sync(sync)?;
+            control.set_paused(paused).map_err(Failure::storage)?;
+            Ok(Response::SyncStatus {
+                status: Some(control.status().map_err(Failure::storage)?),
+            })
+        }
+        Request::SyncNow => {
+            let control = active_sync(sync)?;
+            control.request_now();
+            Ok(Response::SyncStatus {
+                status: Some(control.status().map_err(Failure::storage)?),
+            })
+        }
         Request::List => {
             let mut files = Vec::new();
             for path in store.list() {

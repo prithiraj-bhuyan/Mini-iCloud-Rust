@@ -7,9 +7,11 @@ mod local_store;
 mod metadata_store;
 mod network_cli;
 mod network_client;
+mod node;
 mod protocol;
 mod revision;
 mod server;
+mod sync;
 mod version_vector;
 
 use std::path::Path;
@@ -24,7 +26,7 @@ use crate::version_vector::VersionVector;
 async fn main() -> Result<(), String> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Some(command) = arguments.first() {
-        if command == "serve" || command == "remote" {
+        if command == "serve" || command == "remote" || command == "sync" || command == "node" {
             return network_cli::run(&arguments).await;
         }
         return tokio::task::spawn_blocking(move || cli::run(&arguments))

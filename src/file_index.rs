@@ -1,4 +1,5 @@
 use crate::file_revision::FileRevision;
+use crate::version_vector::VersionVector;
 
 /// Keeps immutable revision records, including older and conflicting revisions.
 #[derive(Clone, Debug)]
@@ -97,6 +98,66 @@ impl FileIndex {
             }
         }
         visible
+    }
+
+    /// Seeing a revision also means seeing the history that revision depended on.
+    pub fn context_is_closed(&self, context: &VersionVector) -> bool {
+        for revision in &self.revisions {
+            if context.contains(revision.id) && !context.covers(&revision.context) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Export missing records with each origin and causal dependency in order.
+    pub fn changes_since(
+        &self,
+        known: &VersionVector,
+        limit: usize,
+    ) -> Result<(Vec<FileRevision>, bool), String> {
+        if limit == 0 {
+            return Err(String::from("change limit must be positive"));
+        }
+        let mut pending = Vec::new();
+        for revision in &self.revisions {
+            if !known.contains(revision.id) {
+                if revision.id.seq == 0
+                    || revision.context.get(revision.id.replica) != revision.id.seq - 1
+                    || !self.context_is_closed(&revision.context)
+                {
+                    return Err(String::from(
+                        "saved revision has an incomplete causal context",
+                    ));
+                }
+                pending.push(revision);
+            }
+        }
+        let mut sent = known.clone();
+        let mut changes = Vec::new();
+        while !pending.is_empty() && changes.len() < limit {
+            let mut ready = None;
+            for (position, revision) in pending.iter().enumerate() {
+                if revision.id.seq.checked_sub(1) == Some(sent.get(revision.id.replica))
+                    && sent.covers(&revision.context)
+                {
+                    ready = Some(position);
+                    break;
+                }
+            }
+            let position = match ready {
+                Some(position) => position,
+                None => {
+                    return Err(String::from(
+                        "saved history cannot be exported in causal order",
+                    ))
+                }
+            };
+            let revision = pending.remove(position);
+            sent.increment(revision.id.replica);
+            changes.push(revision.clone());
+        }
+        Ok((changes, !pending.is_empty()))
     }
 
     /// Count all stored revisions, not just the current versions of a file.

@@ -8,6 +8,22 @@ use crate::metadata_store::MetadataStore;
 use crate::revision::{ReplicaId, RevisionId};
 use crate::version_vector::VersionVector;
 
+#[derive(Debug)]
+pub enum ImportError {
+    Invalid(String),
+    Storage(String),
+}
+
+impl std::fmt::Display for ImportError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(message) | Self::Storage(message) => write!(formatter, "{}", message),
+        }
+    }
+}
+
+impl std::error::Error for ImportError {}
+
 /// Owns the storage components used by local file operations.
 pub struct LocalStore {
     blobs: BlobStore,
@@ -57,6 +73,8 @@ impl LocalStore {
             index.add_revision(revision)?;
         }
 
+        // Full prefixes alone do not rule out cyclic or impossible causal contexts.
+        index.changes_since(&VersionVector::new(), usize::MAX)?;
         let (replica, last_seq) = metadata
             .initialize_replica(initial_replica)
             .map_err(|error| error.to_string())?;
@@ -72,6 +90,81 @@ impl LocalStore {
             replica,
             known,
         })
+    }
+
+    pub fn known(&self) -> VersionVector {
+        self.known.clone()
+    }
+
+    pub fn changes_since(
+        &self,
+        known: &VersionVector,
+        limit: usize,
+    ) -> Result<(Vec<FileRevision>, bool), String> {
+        self.index.changes_since(known, limit)
+    }
+
+    pub fn get_blob(&self, blob_id: &str) -> std::io::Result<Vec<u8>> {
+        self.blobs.get(blob_id)
+    }
+
+    pub fn put_blob(&self, contents: &[u8]) -> std::io::Result<String> {
+        self.blobs.put(contents)
+    }
+
+    /// Validate on copies first. Publish nothing unless the whole batch commits.
+    pub fn import(&mut self, revisions: &[FileRevision]) -> Result<usize, ImportError> {
+        let mut index = self.index.clone();
+        let mut known = self.known.clone();
+        let mut added = Vec::new();
+        for revision in revisions {
+            file_path::validate(&revision.path).map_err(ImportError::Invalid)?;
+            if !index
+                .add_revision(revision.clone())
+                .map_err(ImportError::Invalid)?
+            {
+                continue;
+            }
+            if revision.id.seq.checked_sub(1) != Some(known.get(revision.id.replica)) {
+                return Err(ImportError::Invalid(String::from(
+                    "import has a sequence gap",
+                )));
+            }
+            if revision.context.get(revision.id.replica) != revision.id.seq - 1
+                || !known.covers(&revision.context)
+                || !index.context_is_closed(&revision.context)
+            {
+                return Err(ImportError::Invalid(String::from(
+                    "import is missing causal history",
+                )));
+            }
+            self.blobs
+                .get(&revision.blob_id)
+                .map_err(|error| match error.kind() {
+                    std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::InvalidData
+                    | std::io::ErrorKind::InvalidInput => ImportError::Invalid(String::from(
+                        "import references a missing or invalid blob",
+                    )),
+                    _ => ImportError::Storage(error.to_string()),
+                })?;
+            known.increment(revision.id.replica);
+            added.push(revision.clone());
+        }
+        if added.is_empty() {
+            return Ok(0);
+        }
+        self.metadata
+            .commit_import(
+                &added,
+                self.replica,
+                self.known.get(self.replica),
+                known.get(self.replica),
+            )
+            .map_err(ImportError::Storage)?;
+        self.index = index;
+        self.known = known;
+        Ok(added.len())
     }
 
     /// Save complete file bytes as a new local revision.

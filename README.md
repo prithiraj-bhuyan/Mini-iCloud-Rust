@@ -4,11 +4,11 @@ A Rust file storage and sync project inspired by iCloud Drive. The goal is to
 keep a folder in sync between two clients through one server, while preserving
 conflicting edits and preventing incomplete uploads from becoming visible.
 
-This project is being built step by step. The current code checks that
-the Rust project is set up and allocates an example revision ID by advancing
-a version vector. It also demonstrates merging knowledge from a peer and building
-a file revision record. It can open the blob directory and store sample bytes
-under their content ID. Synchronization and networking are not implemented yet.
+The backend now stores immutable blobs and revision metadata, serves file
+operations over HTTP, and synchronizes independent stores while preserving
+conflicts. Local edits and imported batches are committed atomically in SQLite.
+Clients can sync manually or run a Tokio background worker with pause/resume
+controls. Folder scanning and the browser demo are still to come.
 
 ## What we will build
 
@@ -88,7 +88,11 @@ Mini iCloud Project/
         server/
             tests.rs  Real-network, concurrency, failure, and timeout tests
         network_client.rs  Reusable asynchronous HTTP client
-        network_cli.rs  Server and remote-request commands
+        network_cli.rs  Server, remote, sync, and node commands
+        sync.rs      Causal push/pull exchange and sync controls
+        sync/
+            tests.rs  Multi-store convergence, retries, batching, and controls
+        node.rs      HTTP service plus a background sync worker
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
         metadata_store.rs  SQLite connection and revision tables
@@ -283,7 +287,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 96 tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 111 tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -558,8 +562,8 @@ cargo run -- local data 1 resolve notes.txt 2 7
 ```
 
 These example IDs must match an actual current version. A deletion has no readable
-file bytes but can be selected by `resolve`. Files from different replicas will
-be exchanged once the sync section is implemented; these commands do not sync.
+file bytes but can be selected by `resolve`. Files from different replicas are exchanged by the separate `sync` and `node`
+commands; local commands do not sync by themselves.
 
 ## Section checkpoints
 
@@ -573,9 +577,9 @@ cargo clippy --all-targets
 
 The local storage section now includes reads, writes, listing, deletion,
 recreation, and explicit conflict resolution. Networking now exposes these operations through a Tokio HTTP server and reusable
-Rust client. Synchronization will follow
-as a separate section, covering blob/revision exchange, retries, and catch-up.
-Folder integration and the browser demo come afterward.
+Rust client. Sync now exchanges verified blobs and causal revision batches,
+with retries, catch-up, and pause/resume. Folder integration and the browser demo
+come afterward.
 
 ## HTTP networking
 
@@ -588,8 +592,22 @@ and update `Cargo.lock`.
 Run `cargo run -- serve data/server 100 127.0.0.1:7000` to start a server.
 Remote calls use `cargo run -- remote <server-url> '<JSON-request>'`.
 The original no-argument demo and `local` commands remain available.
-Networking is implemented; automatic sync between stores is the next section.
+Networking and sync are implemented. See [SYNCING.md](SYNCING.md) for manual and
+background multi-client demos. Folder integration is the next section.
 
 Version vectors use arrays of `(replica, sequence)` pairs on the network, rather
 than JSON objects with numeric keys. This also decodes correctly inside tagged
 response enums. The in-memory map and SQLite rows are unchanged.
+
+## Store synchronization
+
+Sync preserves original revision IDs, verifies blob contents, and publishes
+causal batches atomically. Duplicate transfers do not allocate new IDs. Imported
+peer edits do not advance the receiver's own sequence; recovering its own older
+origin does advance that counter safely. Full prefix and causal-context checks
+prevent missing dependencies from being advertised as received.
+
+Use `cargo run -- sync <folder> <replica> <server-url>` for one exchange, or
+`cargo run -- node <folder> <replica> <IP:port> <server-url>` for an HTTP API with
+background syncing. [SYNCING.md](SYNCING.md) explains conflicts, offline edits,
+restart recovery, limits, and the pause/resume controls.

@@ -260,3 +260,55 @@ fn a_write_that_observed_deletion_makes_the_path_visible_again() {
     assert_eq!(index.paths(), vec![String::from("notes.txt")]);
     assert_eq!(current_ids(&index, "notes.txt"), vec![(1, 3)]);
 }
+
+#[test]
+fn changes_are_exported_in_causal_order_even_if_storage_order_differs() {
+    let first = revision(1, 1, "notes.txt", "a", VersionVector::new());
+    let peer = revision(
+        2,
+        1,
+        "notes.txt",
+        "b",
+        VersionVector::from_entries(&[(1, 1)]),
+    );
+    let latest = revision(
+        1,
+        2,
+        "notes.txt",
+        "c",
+        VersionVector::from_entries(&[(1, 1), (2, 1)]),
+    );
+    let mut index = FileIndex::new();
+    index.add_revision(latest.clone()).unwrap();
+    index.add_revision(first.clone()).unwrap();
+    index.add_revision(peer.clone()).unwrap();
+    let (changes, more) = index.changes_since(&VersionVector::new(), 64).unwrap();
+    assert_eq!(changes, vec![first, peer, latest]);
+    assert!(!more);
+}
+
+#[test]
+fn change_batches_resume_from_verified_prefixes() {
+    let mut index = FileIndex::new();
+    for seq in 1..=3 {
+        index
+            .add_revision(revision(
+                1,
+                seq,
+                "notes.txt",
+                "a",
+                VersionVector::from_entries(&[(1, seq - 1)]),
+            ))
+            .unwrap();
+    }
+    let (first, more) = index.changes_since(&VersionVector::new(), 2).unwrap();
+    assert_eq!(first.len(), 2);
+    assert!(more);
+    let (last, more) = index
+        .changes_since(&VersionVector::from_entries(&[(1, 2)]), 2)
+        .unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].id.seq, 3);
+    assert!(!more);
+    assert!(index.changes_since(&VersionVector::new(), 0).is_err());
+}

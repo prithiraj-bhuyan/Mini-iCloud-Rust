@@ -1,9 +1,9 @@
 # Networking
 
-This section exposes the local store over HTTP. It does not synchronize separate
-stores yet. A remote write creates a revision belonging to the server's saved
-replica. Sync will later transfer original revision IDs instead of replaying
-remote writes as new edits.
+This section exposes the local store over HTTP. A remote write creates a
+revision belonging to the server's saved replica. The sync protocol separately
+transfers original revision IDs instead of replaying remote writes as new edits.
+See [SYNCING.md](SYNCING.md) for the multi-store protocol and background nodes.
 
 ## Run the server
 
@@ -108,7 +108,7 @@ The Rust client reuses connections, has a 3-second connection timeout and a
 retries are disabled. A timeout or lost response does not prove a write failed:
 the blocking worker may still finish committing. Reload versions before deciding
 what to do next. There are no cross-request transactions or exactly-once retry
-receipts in this API. Sync will use stable revision IDs for idempotent transfers.
+receipts in this API. Sync uses stable revision IDs for idempotent transfers.
 
 ## Checks
 
@@ -127,3 +127,8 @@ The tests choose temporary folders and ports, so they leave the demo data alone.
 Implementation references: [Axum serving](https://docs.rs/axum/0.8.9/axum/fn.serve.html),
 [Tokio blocking work](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html),
 and [Reqwest](https://docs.rs/reqwest/0.13.5/reqwest/).
+
+Background `node` processes expose the same API as `serve` and additionally
+support `sync_status`, `set_sync_paused`, and `sync_now`. Sync also adds summary,
+change-batch, and blob-transfer requests; see [SYNCING.md](SYNCING.md). File edit
+preconditions are still checked under the same mutex used for sync imports.

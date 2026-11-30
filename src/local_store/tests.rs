@@ -722,3 +722,146 @@ fn damaged_retained_blob_prevents_a_delete_commit() {
     assert_eq!(store.metadata.initialize_replica(1).unwrap(), (1, 1));
     assert_eq!(store.metadata.revision_count().unwrap(), 1);
 }
+
+fn stage_blobs(source: &LocalStore, target: &LocalStore, revisions: &[FileRevision]) {
+    for revision in revisions {
+        let contents = source.get_blob(&revision.blob_id).unwrap();
+        target.put_blob(&contents).unwrap();
+    }
+}
+
+#[test]
+fn imports_preserve_ids_are_idempotent_and_use_the_receivers_own_counter() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let mut source = LocalStore::open(source_dir.path(), 1).unwrap();
+    source.write("notes.txt", b"first").unwrap();
+    source.write("notes.txt", b"second").unwrap();
+    let revisions = source.changes_since(&VersionVector::new(), 64).unwrap().0;
+    let mut target = LocalStore::open(target_dir.path(), 2).unwrap();
+    stage_blobs(&source, &target, &revisions);
+    assert_eq!(target.import(&revisions).unwrap(), 2);
+    assert_eq!(target.import(&revisions).unwrap(), 0);
+    assert_eq!(target.read("notes.txt").unwrap(), b"second");
+    let local = target.write("other.txt", b"local").unwrap();
+    assert_eq!(local.id, RevisionId { replica: 2, seq: 1 });
+    assert_eq!(local.context.get(1), 2);
+    drop(target);
+    let reopened = LocalStore::open(target_dir.path(), 2).unwrap();
+    assert_eq!(reopened.known().entries(), vec![(1, 2), (2, 1)]);
+}
+
+#[test]
+fn recovering_own_revisions_advances_the_durable_allocator() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    let mut source = LocalStore::open(source_dir.path(), 1).unwrap();
+    source.write("notes.txt", b"first").unwrap();
+    source.write("notes.txt", b"second").unwrap();
+    let revisions = source.changes_since(&VersionVector::new(), 64).unwrap().0;
+    let mut backup = LocalStore::open(backup_dir.path(), 1).unwrap();
+    stage_blobs(&source, &backup, &revisions);
+    backup.import(&revisions).unwrap();
+    drop(backup);
+    let mut restored = LocalStore::open(backup_dir.path(), 1).unwrap();
+    assert_eq!(restored.write("notes.txt", b"third").unwrap().id.seq, 3);
+}
+
+#[test]
+fn invalid_import_batches_publish_nothing_and_reused_ids_cannot_change_metadata() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let mut source = LocalStore::open(source_dir.path(), 1).unwrap();
+    source.write("notes.txt", b"first").unwrap();
+    source.write("notes.txt", b"second").unwrap();
+    let revisions = source.changes_since(&VersionVector::new(), 64).unwrap().0;
+    let mut target = LocalStore::open(target_dir.path(), 2).unwrap();
+    target.put_blob(b"first").unwrap();
+    assert!(target.import(&revisions).is_err()); // Second blob is not present.
+    assert_eq!(target.known(), VersionVector::new());
+    assert_eq!(target.metadata.revision_count().unwrap(), 0);
+    stage_blobs(&source, &target, &revisions);
+    assert!(target
+        .import(&[revisions[1].clone(), revisions[0].clone()])
+        .is_err());
+    assert_eq!(target.metadata.revision_count().unwrap(), 0);
+    target.import(&revisions).unwrap();
+    let mut changed = revisions[0].clone();
+    changed.is_deleted = true;
+    assert!(target.import(&[changed]).is_err());
+    assert_eq!(target.metadata.revision_count().unwrap(), 2);
+    assert_eq!(target.read("notes.txt").unwrap(), b"second");
+}
+
+#[test]
+fn failed_import_transaction_rolls_back_all_records_and_live_state() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let mut source = LocalStore::open(source_dir.path(), 1).unwrap();
+    source.write("notes.txt", b"first").unwrap();
+    source.write("notes.txt", b"second").unwrap();
+    let revisions = source.changes_since(&VersionVector::new(), 64).unwrap().0;
+    let mut target = LocalStore::open(target_dir.path(), 2).unwrap();
+    stage_blobs(&source, &target, &revisions);
+    let connection = rusqlite::Connection::open(target_dir.path().join("metadata.sqlite")).unwrap();
+    connection.execute_batch("CREATE TRIGGER fail_import BEFORE UPDATE ON local_replica BEGIN SELECT RAISE(ABORT, 'test import failure'); END;").unwrap();
+    assert!(target.import(&revisions).is_err());
+    assert_eq!(target.metadata.revision_count().unwrap(), 0);
+    assert_eq!(target.known(), VersionVector::new());
+    assert!(target.list().is_empty());
+    connection
+        .execute_batch("DROP TRIGGER fail_import;")
+        .unwrap();
+    assert_eq!(target.import(&revisions).unwrap(), 2);
+}
+
+#[test]
+fn recovery_rejects_cyclic_causal_history() {
+    let directory = tempfile::tempdir().unwrap();
+    save_file(
+        directory.path(),
+        RevisionId { replica: 1, seq: 1 },
+        VersionVector::from_entries(&[(2, 1)]),
+        b"first",
+    );
+    save_file(
+        directory.path(),
+        RevisionId { replica: 2, seq: 1 },
+        VersionVector::from_entries(&[(1, 1)]),
+        b"second",
+    );
+    assert!(LocalStore::open(directory.path(), 3).is_err());
+}
+
+#[test]
+fn import_rejects_a_context_that_omits_an_observed_revisions_dependencies() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = LocalStore::open(directory.path(), 3).unwrap();
+    let blob_id = store.put_blob(b"notes").unwrap();
+    let peer = FileRevision {
+        id: RevisionId { replica: 2, seq: 1 },
+        path: String::from("peer.txt"),
+        blob_id: blob_id.clone(),
+        is_deleted: false,
+        context: VersionVector::new(),
+    };
+    let first = FileRevision {
+        id: RevisionId { replica: 1, seq: 1 },
+        path: String::from("notes.txt"),
+        blob_id: blob_id.clone(),
+        is_deleted: false,
+        context: VersionVector::from_entries(&[(2, 1)]),
+    };
+    store.import(&[peer, first]).unwrap();
+    // This claims to have seen (1, 1) but omits the (2, 1) that (1, 1) saw.
+    let invalid = FileRevision {
+        id: RevisionId { replica: 1, seq: 2 },
+        path: String::from("notes.txt"),
+        blob_id,
+        is_deleted: false,
+        context: VersionVector::from_entries(&[(1, 1)]),
+    };
+    assert!(store.import(&[invalid]).is_err());
+    assert_eq!(store.known().entries(), vec![(1, 1), (2, 1)]);
+    assert_eq!(store.metadata.revision_count().unwrap(), 2);
+}

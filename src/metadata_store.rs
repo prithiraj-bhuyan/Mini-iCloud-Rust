@@ -184,6 +184,43 @@ impl MetadataStore {
         Ok(revision)
     }
 
+    /// Import a validated batch and recover the owner's counter atomically.
+    pub fn commit_import(
+        &mut self,
+        revisions: &[FileRevision],
+        owner: ReplicaId,
+        previous_seq: u64,
+        resulting_seq: u64,
+    ) -> Result<(), String> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let saved: (ReplicaId, u64) = transaction
+            .query_row(
+                "SELECT replica, last_seq FROM local_replica WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, Self::read_sequence(row, 1)?)),
+            )
+            .map_err(|error| error.to_string())?;
+        if saved != (owner, previous_seq) || resulting_seq < previous_seq {
+            return Err(String::from(
+                "local state changed before import; reopen the store",
+            ));
+        }
+        for revision in revisions {
+            Self::insert_revision_rows(&transaction, revision)
+                .map_err(|error| error.to_string())?;
+        }
+        transaction
+            .execute(
+                "UPDATE local_replica SET last_seq = ?1 WHERE singleton = 1",
+                [resulting_seq.to_string()],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())
+    }
+
     /// Insert fixtures without advancing the local edit counter.
     #[cfg(test)]
     pub fn insert_revision(&mut self, revision: &FileRevision) -> rusqlite::Result<()> {
