@@ -5,7 +5,11 @@ mod file_path;
 mod file_revision;
 mod local_store;
 mod metadata_store;
+mod network_cli;
+mod network_client;
+mod protocol;
 mod revision;
+mod server;
 mod version_vector;
 
 use std::path::Path;
@@ -16,11 +20,23 @@ use crate::local_store::LocalStore;
 use crate::revision::RevisionId;
 use crate::version_vector::VersionVector;
 
-fn main() -> Result<(), String> {
+#[tokio::main]
+async fn main() -> Result<(), String> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if !arguments.is_empty() {
-        return cli::run(&arguments);
+    if let Some(command) = arguments.first() {
+        if command == "serve" || command == "remote" {
+            return network_cli::run(&arguments).await;
+        }
+        return tokio::task::spawn_blocking(move || cli::run(&arguments))
+            .await
+            .map_err(|error| error.to_string())?;
     }
+    tokio::task::spawn_blocking(run_demo)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn run_demo() -> Result<(), String> {
     println!("Mini iCloud: project setup is ready.");
 
     let mut known_revisions = VersionVector::new();

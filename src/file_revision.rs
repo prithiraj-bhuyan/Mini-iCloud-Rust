@@ -1,8 +1,10 @@
+use serde::{Deserialize, Serialize};
+
 use crate::revision::RevisionId;
 use crate::version_vector::VersionVector;
 
 /// Describes one saved version of a file. The file bytes are stored separately.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileRevision {
     pub id: RevisionId,
     pub path: String,

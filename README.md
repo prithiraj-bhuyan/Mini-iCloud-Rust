@@ -83,6 +83,12 @@ Mini iCloud Project/
         local_store/
             tests.rs  Recovery, reads, conflicts, and damaged-blob tests
         cli.rs       Local terminal commands
+        protocol.rs  HTTP request and response types
+        server.rs    Tokio HTTP server and conditional edits
+        server/
+            tests.rs  Real-network, concurrency, failure, and timeout tests
+        network_client.rs  Reusable asynchronous HTTP client
+        network_cli.rs  Server and remote-request commands
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
         metadata_store.rs  SQLite connection and revision tables
@@ -277,7 +283,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 86 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 96 tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -566,7 +572,24 @@ cargo clippy --all-targets
 ```
 
 The local storage section now includes reads, writes, listing, deletion,
-recreation, and explicit conflict resolution. Networking comes next: a Tokio
-server and request interface for these operations. Synchronization will follow
+recreation, and explicit conflict resolution. Networking now exposes these operations through a Tokio HTTP server and reusable
+Rust client. Synchronization will follow
 as a separate section, covering blob/revision exchange, retries, and catch-up.
 Folder integration and the browser demo come afterward.
+
+## HTTP networking
+
+The networking section adds a Tokio server, a reusable asynchronous Rust client,
+conditional writes and deletes, graceful shutdown, and ten networking tests.
+See [NETWORKING.md](NETWORKING.md) for the two-terminal demo, protocol, limits,
+and concurrency behavior. The initial Cargo run will fetch the new dependencies
+and update `Cargo.lock`.
+
+Run `cargo run -- serve data/server 100 127.0.0.1:7000` to start a server.
+Remote calls use `cargo run -- remote <server-url> '<JSON-request>'`.
+The original no-argument demo and `local` commands remain available.
+Networking is implemented; automatic sync between stores is the next section.
+
+Version vectors use arrays of `(replica, sequence)` pairs on the network, rather
+than JSON objects with numeric keys. This also decodes correctly inside tagged
+response enums. The in-memory map and SQLite rows are unchanged.

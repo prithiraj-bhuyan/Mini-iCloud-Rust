@@ -1,10 +1,13 @@
+use serde::{Deserialize, Serialize};
+
 use std::collections::BTreeMap;
 
 use crate::revision::{ReplicaId, RevisionId};
 
 /// Records a contiguous prefix of known revisions for each replica.
 /// For example, {1: 3} means revisions (1, 1), (1, 2), and (1, 3) are known.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<(ReplicaId, u64)>", into = "Vec<(ReplicaId, u64)>")]
 pub struct VersionVector {
     entries: BTreeMap<ReplicaId, u64>,
 }
@@ -78,6 +81,19 @@ impl VersionVector {
             Some(seq) => *seq,
             None => 0,
         }
+    }
+}
+
+// Send pairs instead of JSON object keys, which turn numeric IDs into strings.
+impl From<VersionVector> for Vec<(ReplicaId, u64)> {
+    fn from(version: VersionVector) -> Self {
+        version.entries()
+    }
+}
+
+impl From<Vec<(ReplicaId, u64)>> for VersionVector {
+    fn from(entries: Vec<(ReplicaId, u64)>) -> Self {
+        Self::from_entries(&entries)
     }
 }
 
