@@ -280,7 +280,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 44 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 53 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -290,7 +290,7 @@ crashes or power loss; those remain separate work.
 the data directory through `BlobStore` first. SQLite is provided through the
 `rusqlite` crate with its bundled feature, so no separate database server is needed.
 
-Two tables are created together in a transaction. `revisions` holds each revision's
+The tables are created together in a transaction. `revisions` holds each revision's
 ID, path, and blob ID. `revision_context` holds one row per entry in its history
 vector, linked back to the revision with a foreign key. A revision ID is unique
 across all paths. Sequence numbers use decimal text because SQLite integers are
@@ -357,3 +357,50 @@ A storage integration test saves a blob and its revision, closes both stores,
 reopens them, and rebuilds the file index. It then reads the original bytes using
 the blob ID recovered from the current revision. This checks normal restart
 recovery across both stores; it does not simulate a crash or power loss.
+
+The `local_replica` table will hold this database owner's replica ID and last
+committed local sequence. Its `singleton` key must be 1, so only one owner row
+can exist. `last_seq` is text to preserve the full `u64` range. This step only
+creates the table; initialization and edit allocation will follow. Initialization
+must account for existing demo revisions rather than resetting their sequence.
+A future local edit will save its revision and advance `last_seq` in the same
+transaction, so a failed edit does not consume a sequence number. Each client
+will use its own database and a distinct replica ID.
+
+`MetadataStore::initialize_replica(initial_replica)` returns the saved owner and
+last local sequence. The supplied ID is used only when the owner row is absent;
+a later call preserves the stored ID. First setup parses sequences of existing
+revisions from that replica and saves their numeric maximum, or zero if none
+exist. Other replicas do not affect this local counter. An immediate transaction
+serializes this setup with other writers. The counter is not a sync version
+vector and does not prove that earlier records are present. The method is not
+yet called by the demo; upcoming local edits must advance the counter and save
+their revision in one transaction rather than calling the older insert method
+after initialization.
+
+Replica-initialization tests cover preserving the owner after reopening, numeric
+sequence ordering (`10` is newer than `9`), ignoring other replicas' sequences,
+and preserving `u64::MAX`. A malformed saved sequence must leave the owner table
+empty so setup can be retried after repair. Large sequences in these tests are
+boundary fixtures, not evidence that the earlier revision records are present.
+
+`commit_local_revision(path, blob_id, context)` allocates the next local ID,
+saves the revision and its context, and advances `last_seq` in one immediate
+transaction. It returns the revision only after commit. An error rolls back the
+metadata and counter together. A stale local context or exhausted `u64` counter
+is rejected. The caller must initialize the owner, store the blob first, and
+supply an accurate known history; this method does not check blob availability
+or verify the existence of all revisions summarized by the context.
+
+Both insertion methods use `insert_revision_rows`, a private helper that writes
+rows without committing. This lets each caller control its transaction. The
+older `insert_revision` does not update the local counter and must not be used
+for new owner edits. The demo still uses its original seed path until we test
+and connect local publication. The in-memory index must be updated only after
+`commit_local_revision` succeeds.
+
+Local-commit tests check consecutive IDs across reopening, context-insert and
+counter-update failures, stale or future local context, and sequence exhaustion.
+Failed writes must leave the saved history and counter unchanged, and retries
+must use the same next sequence. These tests exercise metadata transactions;
+blob availability remains the caller's responsibility.

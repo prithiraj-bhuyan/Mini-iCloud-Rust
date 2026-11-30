@@ -259,3 +259,225 @@ fn published_file_can_be_read_after_reopening_both_stores() {
     let recovered_contents = reopened_blobs.get(&current[0].blob_id).unwrap();
     assert_eq!(recovered_contents.as_slice(), contents);
 }
+
+#[test]
+fn replica_identity_survives_reopening_and_cannot_be_replaced() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    assert_eq!(store.initialize_replica(2).unwrap(), (2, 0));
+    drop(store);
+
+    let mut reopened = MetadataStore::open(&path).unwrap();
+    assert_eq!(reopened.initialize_replica(9).unwrap(), (2, 0));
+    let count: i64 = reopened.connection.query_row(
+        "SELECT COUNT(*) FROM local_replica", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn replica_initialization_uses_numeric_maximum_from_its_own_revisions() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+
+    // Text ordering would put "9" after "10". Compare parsed numbers instead.
+    for seq in [9, 10] {
+        let mut revision = example_revision();
+        revision.id.seq = seq;
+        revision.context = VersionVector::from_entries(&[(1, seq - 1)]);
+        store.insert_revision(&revision).unwrap();
+    }
+    let mut peer_revision = example_revision();
+    peer_revision.id = RevisionId { replica: 2, seq: u64::MAX };
+    peer_revision.context = VersionVector::from_entries(&[(2, u64::MAX - 1)]);
+    store.insert_revision(&peer_revision).unwrap();
+
+    assert_eq!(store.initialize_replica(1).unwrap(), (1, 10));
+    drop(store);
+    let mut reopened = MetadataStore::open(&path).unwrap();
+    assert_eq!(reopened.initialize_replica(1).unwrap(), (1, 10));
+}
+
+#[test]
+fn replica_initialization_preserves_the_largest_u64_sequence() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    let mut revision = example_revision();
+    revision.id.seq = u64::MAX;
+    revision.context = VersionVector::from_entries(&[(1, u64::MAX - 1)]);
+    store.insert_revision(&revision).unwrap();
+
+    assert_eq!(store.initialize_replica(1).unwrap(), (1, u64::MAX));
+    drop(store);
+    let mut reopened = MetadataStore::open(&path).unwrap();
+    assert_eq!(reopened.initialize_replica(1).unwrap(), (1, u64::MAX));
+}
+
+#[test]
+fn invalid_existing_sequence_does_not_initialize_the_replica() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    // Deliberately damage a stored sequence to check setup failure and retry.
+    store.connection.execute(
+        "INSERT INTO revisions (replica, seq, path, blob_id)
+         VALUES (1, 'broken', 'notes.txt', ?1)",
+        [BlobStore::id_for(b"notes")],
+    ).unwrap();
+
+    assert!(matches!(
+        store.initialize_replica(1),
+        Err(rusqlite::Error::FromSqlConversionFailure(..))
+    ));
+    let count: i64 = store.connection.query_row(
+        "SELECT COUNT(*) FROM local_replica", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(count, 0);
+
+    store.connection.execute("UPDATE revisions SET seq = '1'", []).unwrap();
+    assert_eq!(store.initialize_replica(1).unwrap(), (1, 1));
+}
+
+#[test]
+fn local_commits_continue_with_the_next_sequence_after_reopening() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    store.initialize_replica(1).unwrap();
+    let first = store.commit_local_revision(
+        String::from("notes.txt"),
+        BlobStore::id_for(b"first notes"),
+        VersionVector::new(),
+    ).unwrap();
+    assert_eq!(first.id, RevisionId { replica: 1, seq: 1 });
+    drop(store);
+
+    let mut reopened = MetadataStore::open(&path).unwrap();
+    assert_eq!(reopened.initialize_replica(1).unwrap(), (1, 1));
+    let second = reopened.commit_local_revision(
+        String::from("notes.txt"),
+        BlobStore::id_for(b"updated notes"),
+        VersionVector::from_entries(&[(1, 1)]),
+    ).unwrap();
+    assert_eq!(second.id, RevisionId { replica: 1, seq: 2 });
+    assert!(second.supersedes(&first));
+    drop(reopened);
+
+    let mut reopened_again = MetadataStore::open(&path).unwrap();
+    assert_eq!(reopened_again.initialize_replica(1).unwrap(), (1, 2));
+    let loaded = reopened_again.load_revisions().unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert!(loaded.contains(&first));
+    assert!(loaded.contains(&second));
+}
+
+#[test]
+fn failed_local_context_insert_preserves_history_and_counter() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    store.initialize_replica(1).unwrap();
+    let first = store.commit_local_revision(
+        String::from("notes.txt"), BlobStore::id_for(b"first"), VersionVector::new(),
+    ).unwrap();
+    store.connection.execute_batch(
+        "CREATE TEMP TRIGGER fail_local_context
+         BEFORE INSERT ON revision_context WHEN NEW.known_replica = 2
+         BEGIN
+             SELECT RAISE(ABORT, 'test local context failure');
+         END;",
+    ).unwrap();
+
+    // The first context row succeeds before the second row fails.
+    let context = VersionVector::from_entries(&[(1, 1), (2, 1)]);
+    let result = store.commit_local_revision(
+        String::from("notes.txt"), BlobStore::id_for(b"second"), context.clone(),
+    );
+    assert!(result.is_err());
+    assert_eq!(store.initialize_replica(1).unwrap(), (1, 1));
+    assert_eq!(store.load_revisions().unwrap(), vec![first]);
+    let context_count: i64 = store.connection.query_row(
+        "SELECT COUNT(*) FROM revision_context", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(context_count, 0);
+
+    store.connection.execute_batch("DROP TRIGGER fail_local_context;").unwrap();
+    let second = store.commit_local_revision(
+        String::from("notes.txt"), BlobStore::id_for(b"second"), context,
+    ).unwrap();
+    assert_eq!(second.id, RevisionId { replica: 1, seq: 2 });
+    assert_eq!(store.initialize_replica(1).unwrap(), (1, 2));
+    assert_eq!(store.load_revisions().unwrap().len(), 2);
+}
+
+#[test]
+fn failed_counter_update_also_rolls_back_the_new_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    store.initialize_replica(1).unwrap();
+    store.connection.execute_batch(
+        "CREATE TEMP TRIGGER fail_counter_update
+         BEFORE UPDATE ON local_replica
+         BEGIN
+             SELECT RAISE(ABORT, 'test counter failure');
+         END;",
+    ).unwrap();
+
+    assert!(store.commit_local_revision(
+        String::from("notes.txt"), BlobStore::id_for(b"notes"), VersionVector::new(),
+    ).is_err());
+    assert_eq!(store.initialize_replica(1).unwrap(), (1, 0));
+    assert!(store.load_revisions().unwrap().is_empty());
+
+    store.connection.execute_batch("DROP TRIGGER fail_counter_update;").unwrap();
+    let saved = store.commit_local_revision(
+        String::from("notes.txt"), BlobStore::id_for(b"notes"), VersionVector::new(),
+    ).unwrap();
+    assert_eq!(saved.id, RevisionId { replica: 1, seq: 1 });
+    assert_eq!(store.initialize_replica(1).unwrap(), (1, 1));
+}
+
+#[test]
+fn stale_or_future_local_context_cannot_advance_the_counter() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    store.initialize_replica(1).unwrap();
+    let first = store.commit_local_revision(
+        String::from("notes.txt"), BlobStore::id_for(b"first"), VersionVector::new(),
+    ).unwrap();
+
+    for context in [VersionVector::new(), VersionVector::from_entries(&[(1, 2)])] {
+        let error = store.commit_local_revision(
+            String::from("notes.txt"), BlobStore::id_for(b"second"), context,
+        ).unwrap_err();
+        assert_eq!(error, "local revision context does not match the saved sequence");
+    }
+    assert_eq!(store.initialize_replica(1).unwrap(), (1, 1));
+    assert_eq!(store.load_revisions().unwrap(), vec![first]);
+}
+
+#[test]
+fn exhausted_local_counter_cannot_wrap_or_save_a_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let mut store = MetadataStore::open(&path).unwrap();
+    let mut boundary = example_revision();
+    boundary.id.seq = u64::MAX;
+    boundary.context = VersionVector::from_entries(&[(1, u64::MAX - 1)]);
+    store.insert_revision(&boundary).unwrap();
+    store.initialize_replica(1).unwrap();
+
+    let error = store.commit_local_revision(
+        String::from("notes.txt"),
+        BlobStore::id_for(b"cannot allocate"),
+        VersionVector::from_entries(&[(1, u64::MAX)]),
+    ).unwrap_err();
+    assert_eq!(error, "revision sequence exhausted");
+    assert_eq!(store.initialize_replica(1).unwrap(), (1, u64::MAX));
+    assert_eq!(store.load_revisions().unwrap(), vec![boundary]);
+}

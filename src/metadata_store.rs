@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::file_revision::FileRevision;
-use crate::revision::RevisionId;
+use crate::revision::{ReplicaId, RevisionId};
 use crate::version_vector::VersionVector;
 
 /// Owns the database connection for persistent revision metadata.
@@ -36,6 +36,12 @@ impl MetadataStore {
                 PRIMARY KEY (revision_replica, revision_seq, known_replica),
                 FOREIGN KEY (revision_replica, revision_seq)
                     REFERENCES revisions (replica, seq)
+            );
+
+            CREATE TABLE IF NOT EXISTS local_replica (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                replica INTEGER NOT NULL,
+                last_seq TEXT NOT NULL
             );",
         )?;
         transaction.commit()?;
@@ -43,12 +49,104 @@ impl MetadataStore {
         Ok(Self { connection })
     }
 
-    /// Insert an already validated revision and its context together.
-    /// An existing revision ID returns an error rather than overwriting history.
+    /// Return the saved owner and sequence, initializing them only if absent.
+    /// initial_replica is used only on first setup; an existing owner is preserved.
+    pub fn initialize_replica(
+        &mut self,
+        initial_replica: ReplicaId,
+    ) -> rusqlite::Result<(ReplicaId, u64)> {
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved = transaction.query_row(
+            "SELECT replica, last_seq FROM local_replica WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, Self::read_sequence(row, 1)?)),
+        ).optional()?;
+
+        if let Some(state) = saved {
+            transaction.commit()?;
+            return Ok(state);
+        }
+
+        // Existing demo revisions must not have their IDs allocated again.
+        let mut last_seq = 0;
+        {
+            let mut statement = transaction.prepare(
+                "SELECT seq FROM revisions WHERE replica = ?1",
+            )?;
+            let mut rows = statement.query([initial_replica])?;
+            while let Some(row) = rows.next()? {
+                let seq = Self::read_sequence(row, 0)?;
+                if seq > last_seq {
+                    last_seq = seq;
+                }
+            }
+        }
+
+        transaction.execute(
+            "INSERT INTO local_replica (singleton, replica, last_seq)
+             VALUES (1, ?1, ?2)",
+            params![initial_replica, last_seq.to_string()],
+        )?;
+        transaction.commit()?;
+        Ok((initial_replica, last_seq))
+    }
+
+    /// Save a local revision and advance its counter together. Store its blob first.
+    /// The caller supplies an accurate known history; initialize the owner before use.
+    pub fn commit_local_revision(
+        &mut self,
+        path: String,
+        blob_id: String,
+        context: VersionVector,
+    ) -> Result<FileRevision, String> {
+        let transaction = self.connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let (replica, last_seq): (ReplicaId, u64) = transaction.query_row(
+            "SELECT replica, last_seq FROM local_replica WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, Self::read_sequence(row, 1)?)),
+        ).map_err(|error| error.to_string())?;
+
+        if context.get(replica) != last_seq {
+            return Err(String::from("local revision context does not match the saved sequence"));
+        }
+        let next_seq = match last_seq.checked_add(1) {
+            Some(seq) => seq,
+            None => return Err(String::from("revision sequence exhausted")),
+        };
+        let revision = FileRevision {
+            id: RevisionId { replica, seq: next_seq },
+            path,
+            blob_id,
+            context,
+        };
+
+        Self::insert_revision_rows(&transaction, &revision)
+            .map_err(|error| error.to_string())?;
+        transaction.execute(
+            "UPDATE local_replica SET last_seq = ?1 WHERE singleton = 1",
+            [next_seq.to_string()],
+        ).map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())?;
+        Ok(revision)
+    }
+
+    /// Insert an already validated record without advancing the local edit counter.
+    /// Use commit_local_revision for new edits from this database's owner.
     pub fn insert_revision(&mut self, revision: &FileRevision) -> rusqlite::Result<()> {
         let transaction = self.connection.transaction()?;
-        let seq = revision.id.seq.to_string();
+        Self::insert_revision_rows(&transaction, revision)?;
+        transaction.commit()?;
+        Ok(())
+    }
 
+    /// Share the row inserts while letting the caller own the transaction.
+    fn insert_revision_rows(
+        transaction: &Transaction<'_>,
+        revision: &FileRevision,
+    ) -> rusqlite::Result<()> {
+        let seq = revision.id.seq.to_string();
         transaction.execute(
             "INSERT INTO revisions (replica, seq, path, blob_id)
              VALUES (?1, ?2, ?3, ?4)",
@@ -63,8 +161,6 @@ impl MetadataStore {
                 params![revision.id.replica, seq, known_replica, known_seq.to_string()],
             )?;
         }
-
-        transaction.commit()?;
         Ok(())
     }
 
