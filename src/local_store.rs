@@ -4,7 +4,7 @@ use crate::blob_store::BlobStore;
 use crate::file_index::FileIndex;
 use crate::file_revision::FileRevision;
 use crate::metadata_store::MetadataStore;
-use crate::revision::ReplicaId;
+use crate::revision::{ReplicaId, RevisionId};
 use crate::version_vector::VersionVector;
 
 /// Owns the storage components used by local file operations.
@@ -71,6 +71,20 @@ impl LocalStore {
             return Err(format!("file has conflicting revisions: {}", path));
         }
 
+        self.save_contents(path, contents)
+    }
+
+    /// Choose one current version and publish a revision that resolves the conflict.
+    pub fn resolve(&mut self, path: &str, chosen: RevisionId) -> Result<FileRevision, String> {
+        if self.index.current_revisions(path).len() < 2 {
+            return Err(format!("file has no conflict to resolve: {}", path));
+        }
+        let contents = self.read_version(path, chosen)?;
+        self.save_contents(path, &contents)
+    }
+
+    /// Share publication after the public operation has checked its requirements.
+    fn save_contents(&mut self, path: &str, contents: &[u8]) -> Result<FileRevision, String> {
         let blob_id = self.blobs.put(contents).map_err(|error| error.to_string())?;
         let revision = self.metadata.commit_local_revision(
             path.to_string(), blob_id, self.known.clone(),
@@ -90,6 +104,17 @@ impl LocalStore {
     /// Borrow the current versions so callers can inspect IDs and conflicts.
     pub fn current_revisions(&self, path: &str) -> Vec<&FileRevision> {
         self.index.current_revisions(path)
+    }
+
+    /// Read a specific current version, including one side of a conflict.
+    pub fn read_version(&self, path: &str, id: RevisionId) -> Result<Vec<u8>, String> {
+        for revision in self.index.current_revisions(path) {
+            if revision.id == id {
+                return self.blobs.get(&revision.blob_id)
+                    .map_err(|error| error.to_string());
+            }
+        }
+        Err(format!("current file version not found: {}", path))
     }
 
     /// Read a file only when it has one current version.

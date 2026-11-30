@@ -273,7 +273,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 66 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 70 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -422,8 +422,8 @@ store is opened. Recovery fixtures save metadata directly; write tests use the l
 `LocalStore::write(path, contents)` stores the blob, commits a revision using the
 current known history, then updates the in-memory index and version vector. It
 creates a new file or replaces its single current version. Empty paths and
-conflicted files return errors before storing bytes. Conflict resolution will
-be an explicit operation. Paths remain logical metadata names; filesystem path
+conflicted files return errors before storing bytes. Conflict resolution is
+an explicit operation. Paths remain logical metadata names; filesystem path
 validation will be added before exporting files to a user's folder.
 
 Opening sorts records by replica and numeric sequence and requires each replica's
@@ -455,3 +455,22 @@ The demo prints each returned path as `Stored file: ...`.
 The listing test starts with an empty store, adds concurrent versions and local
 updates, then checks that paths are sorted and unique before and after reopening.
 The conflicted file stays visible with both current versions.
+
+`read_version(path, id)` reads one current version so a caller can inspect each
+side of a conflict. IDs that are absent, superseded, or belong to another path
+return an error. `resolve(path, chosen_id)` requires a conflicted file and a
+current choice. It saves a new revision with the chosen bytes and the complete
+known history as its context. That revision supersedes all versions currently
+known for the path; the older records and blobs remain stored.
+
+Normal writes and resolution share the private `save_contents` publication
+method, keeping blob storage, metadata commit, and in-memory updates in one
+place. Resolution currently selects existing bytes; manually combining versions
+and checking a browser's previously displayed revision set will be added when
+the user-facing editing flow is implemented.
+
+Conflict-resolution tests choose either side and check recovery after reopening.
+They verify that old records remain stored while only the new resolution stays
+current. Invalid choices, failed commits, and damaged chosen blobs must preserve
+the conflict and local counter. A retry after a failed commit uses the same next
+revision ID.

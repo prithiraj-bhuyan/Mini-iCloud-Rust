@@ -288,3 +288,117 @@ fn listing_is_sorted_unique_and_preserves_conflicted_files_after_reopening() {
     assert_eq!(reopened.current_revisions("notes.txt").len(), 2);
     assert_eq!(reopened.read("alpha.txt").unwrap(), b"updated version");
 }
+
+fn save_conflict(root: &Path) {
+    save_file(
+        root, RevisionId { replica: 1, seq: 1 }, VersionVector::new(), b"Alice's notes",
+    );
+    save_file(
+        root, RevisionId { replica: 2, seq: 1 }, VersionVector::new(), b"Bob's notes",
+    );
+}
+
+#[test]
+fn conflict_resolution_keeps_the_chosen_bytes_after_reopening() {
+    // Either side must be a valid choice, regardless of its replica ID.
+    for chosen_replica in [1, 2] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        save_conflict(root);
+        let mut store = LocalStore::open(root, 3).unwrap();
+        let alice = RevisionId { replica: 1, seq: 1 };
+        let bob = RevisionId { replica: 2, seq: 1 };
+        assert_eq!(store.read_version("notes.txt", alice).unwrap(), b"Alice's notes");
+        assert_eq!(store.read_version("notes.txt", bob).unwrap(), b"Bob's notes");
+        let chosen = RevisionId { replica: chosen_replica, seq: 1 };
+        let expected = store.read_version("notes.txt", chosen).unwrap();
+
+        let resolved = store.resolve("notes.txt", chosen).unwrap();
+        assert_eq!(resolved.id, RevisionId { replica: 3, seq: 1 });
+        assert!(resolved.context.contains(alice));
+        assert!(resolved.context.contains(bob));
+        assert_eq!(store.current_revisions("notes.txt"), vec![&resolved]);
+        assert_eq!(store.read("notes.txt").unwrap(), expected);
+        assert_eq!(store.index.len(), 3);
+        assert_eq!(fs::read_dir(root.join("blobs")).unwrap().count(), 2);
+        // Old records remain stored, but are no longer current choices.
+        assert!(store.read_version("notes.txt", alice).is_err());
+        assert!(store.read_version("notes.txt", bob).is_err());
+        drop(store);
+
+        let reopened = LocalStore::open(root, 3).unwrap();
+        assert_eq!(reopened.read("notes.txt").unwrap(), expected);
+        assert_eq!(reopened.current_revisions("notes.txt"), vec![&resolved]);
+        assert_eq!(reopened.index.len(), 3);
+    }
+}
+
+#[test]
+fn invalid_resolution_choices_do_not_change_files_or_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    save_conflict(root);
+    let mut store = LocalStore::open(root, 3).unwrap();
+    let other = store.write("other.txt", b"unrelated file").unwrap();
+    let before = store.known.clone();
+
+    for chosen in [RevisionId { replica: 9, seq: 1 }, other.id] {
+        assert!(store.read_version("notes.txt", chosen).is_err());
+        assert!(store.resolve("notes.txt", chosen).is_err());
+    }
+    assert!(store.resolve("other.txt", other.id).is_err());
+    assert!(store.resolve("missing.txt", other.id).is_err());
+    assert_eq!(store.known, before);
+    assert_eq!(store.index.len(), 3);
+    assert_eq!(store.current_revisions("notes.txt").len(), 2);
+    assert_eq!(store.read("other.txt").unwrap(), b"unrelated file");
+    assert_eq!(store.metadata.initialize_replica(3).unwrap(), (3, 1));
+    assert_eq!(fs::read_dir(root.join("blobs")).unwrap().count(), 3);
+}
+
+#[test]
+fn failed_resolution_commit_preserves_both_versions_and_can_be_retried() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    save_conflict(root);
+    let mut store = LocalStore::open(root, 3).unwrap();
+    let before = store.known.clone();
+    let chosen = RevisionId { replica: 2, seq: 1 };
+    let connection = rusqlite::Connection::open(root.join("metadata.sqlite")).unwrap();
+    connection.execute_batch(
+        "CREATE TRIGGER fail_resolution BEFORE UPDATE ON local_replica
+         BEGIN
+             SELECT RAISE(ABORT, 'test resolution failure');
+         END;",
+    ).unwrap();
+
+    assert!(store.resolve("notes.txt", chosen).is_err());
+    assert_eq!(store.known, before);
+    assert_eq!(store.current_revisions("notes.txt").len(), 2);
+    assert_eq!(store.read_version("notes.txt", chosen).unwrap(), b"Bob's notes");
+    assert_eq!(store.metadata.revision_count().unwrap(), 2);
+    assert_eq!(store.metadata.initialize_replica(3).unwrap(), (3, 0));
+
+    connection.execute_batch("DROP TRIGGER fail_resolution;").unwrap();
+    let resolved = store.resolve("notes.txt", chosen).unwrap();
+    assert_eq!(resolved.id, RevisionId { replica: 3, seq: 1 });
+    assert_eq!(store.read("notes.txt").unwrap(), b"Bob's notes");
+}
+
+#[test]
+fn damaged_chosen_blob_cannot_be_published_as_a_resolution() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    save_conflict(root);
+    let mut store = LocalStore::open(root, 3).unwrap();
+    let before = store.known.clone();
+    fs::write(
+        root.join("blobs").join(BlobStore::id_for(b"Bob's notes")), b"damaged",
+    ).unwrap();
+
+    assert!(store.resolve("notes.txt", RevisionId { replica: 2, seq: 1 }).is_err());
+    assert_eq!(store.known, before);
+    assert_eq!(store.current_revisions("notes.txt").len(), 2);
+    assert_eq!(store.metadata.revision_count().unwrap(), 2);
+    assert_eq!(store.metadata.initialize_replica(3).unwrap(), (3, 0));
+}
