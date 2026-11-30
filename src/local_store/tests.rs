@@ -191,15 +191,19 @@ fn failed_blob_storage_does_not_publish_a_revision_or_advance_history() {
 }
 
 #[test]
-fn empty_path_is_rejected_before_storing_bytes() {
+fn invalid_paths_are_rejected_before_storing_bytes() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let mut store = LocalStore::open(root, 1).unwrap();
 
-    assert_eq!(store.write("", b"notes").unwrap_err(), "file path must not be empty");
+    for path in ["", "../outside.txt", "/outside.txt", "a//b.txt", r"a\b.txt", "C:/file.txt"] {
+        assert!(store.write(path, b"notes").is_err());
+    }
     assert_eq!(fs::read_dir(root.join("blobs")).unwrap().count(), 0);
     assert_eq!(store.known, VersionVector::new());
+    assert_eq!(store.index.len(), 0);
     assert_eq!(store.metadata.revision_count().unwrap(), 0);
+    assert_eq!(store.metadata.initialize_replica(1).unwrap(), (1, 0));
 }
 
 #[test]
@@ -401,4 +405,26 @@ fn damaged_chosen_blob_cannot_be_published_as_a_resolution() {
     assert_eq!(store.current_revisions("notes.txt").len(), 2);
     assert_eq!(store.metadata.revision_count().unwrap(), 2);
     assert_eq!(store.metadata.initialize_replica(3).unwrap(), (3, 0));
+}
+
+#[test]
+fn recovery_rejects_invalid_saved_paths_without_rewriting_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    save_file(
+        root, RevisionId { replica: 1, seq: 1 }, VersionVector::new(), b"notes",
+    );
+    let connection = rusqlite::Connection::open(root.join("metadata.sqlite")).unwrap();
+    connection.execute("UPDATE revisions SET path = '../outside.txt'", []).unwrap();
+    drop(connection);
+
+    let error = match LocalStore::open(root, 1) {
+        Ok(_) => panic!("invalid saved path should not open"),
+        Err(error) => error,
+    };
+    assert_eq!(error, "file path must contain only named relative components");
+    let mut metadata = MetadataStore::open(&root.join("metadata.sqlite")).unwrap();
+    let saved = metadata.load_revisions().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].path, "../outside.txt");
 }

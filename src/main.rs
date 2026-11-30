@@ -1,5 +1,6 @@
 mod blob_store;
 mod file_index;
+mod file_path;
 mod file_revision;
 mod local_store;
 mod metadata_store;

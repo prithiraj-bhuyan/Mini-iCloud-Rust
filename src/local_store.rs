@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::blob_store::BlobStore;
 use crate::file_index::FileIndex;
+use crate::file_path;
 use crate::file_revision::FileRevision;
 use crate::metadata_store::MetadataStore;
 use crate::revision::{ReplicaId, RevisionId};
@@ -49,6 +50,7 @@ impl LocalStore {
         let mut index = FileIndex::new();
 
         for revision in revisions {
+            file_path::validate(&revision.path)?;
             blobs.get(&revision.blob_id).map_err(|error| error.to_string())?;
             index.add_revision(revision)?;
         }
@@ -64,9 +66,7 @@ impl LocalStore {
     /// Save complete file bytes as a new local revision.
     /// Conflicts require a separate explicit resolution operation.
     pub fn write(&mut self, path: &str, contents: &[u8]) -> Result<FileRevision, String> {
-        if path.is_empty() {
-            return Err(String::from("file path must not be empty"));
-        }
+        file_path::validate(path)?;
         if self.index.current_revisions(path).len() > 1 {
             return Err(format!("file has conflicting revisions: {}", path));
         }

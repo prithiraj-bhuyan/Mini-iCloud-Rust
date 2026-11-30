@@ -85,6 +85,9 @@ Mini iCloud Project/
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
         metadata_store.rs  SQLite connection and revision tables
+        file_path.rs  Validation of relative file names
+        file_path/
+            tests.rs  Accepted and rejected file names
         file_index.rs  In-memory revision history and duplicate checks
         file_index/
             tests.rs  Duplicate handling and current-version selection tests
@@ -273,7 +276,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 70 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 73 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -474,3 +477,16 @@ They verify that old records remain stored while only the new resolution stays
 current. Invalid choices, failed commits, and damaged chosen blobs must preserve
 the conflict and local counter. A retry after a failed commit uses the same next
 revision ID.
+
+File paths use slash-separated relative names, such as `notes.txt` or
+`photos/trip.jpg`. `file_path::validate` rejects empty names, absolute paths,
+empty components, `.` and `..`, backslashes, colons, and control characters.
+Spaces, hidden names, and Unicode are accepted without rewriting their spelling.
+Local writes validate before storing bytes; recovery validates saved paths too.
+These are name checks only. Mapping names into an actual folder will also need
+to handle symlinks, file/directory conflicts, and filesystem naming differences.
+
+Path tests cover accepted relative names and rejected traversal, absolute names,
+empty components, unsupported separators, and control characters. Store tests
+check that invalid writes create no blobs or revisions and consume no sequence.
+Recovery rejects an invalid saved path without silently rewriting its record.
