@@ -252,3 +252,39 @@ fn opening_rejects_a_counter_that_disagrees_with_saved_history() {
     };
     assert_eq!(error, "local counter does not match saved revision history");
 }
+
+#[test]
+fn listing_is_sorted_unique_and_preserves_conflicted_files_after_reopening() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let empty = LocalStore::open(root, 3).unwrap();
+    assert!(empty.list().is_empty());
+    drop(empty);
+
+    // Two independent edits of notes.txt should still produce one list entry.
+    save_file(
+        root, RevisionId { replica: 1, seq: 1 }, VersionVector::new(), b"Alice's notes",
+    );
+    save_file(
+        root, RevisionId { replica: 2, seq: 1 }, VersionVector::new(), b"Bob's notes",
+    );
+    let mut store = LocalStore::open(root, 3).unwrap();
+    store.write("zeta.txt", b"last in the list").unwrap();
+    store.write("alpha.txt", b"first version").unwrap();
+    store.write("alpha.txt", b"updated version").unwrap();
+
+    let expected = vec![
+        String::from("alpha.txt"),
+        String::from("notes.txt"),
+        String::from("zeta.txt"),
+    ];
+    assert_eq!(store.list(), expected);
+    assert_eq!(store.current_revisions("notes.txt").len(), 2);
+    assert_eq!(store.current_revisions("alpha.txt").len(), 1);
+    drop(store);
+
+    let reopened = LocalStore::open(root, 3).unwrap();
+    assert_eq!(reopened.list(), expected);
+    assert_eq!(reopened.current_revisions("notes.txt").len(), 2);
+    assert_eq!(reopened.read("alpha.txt").unwrap(), b"updated version");
+}

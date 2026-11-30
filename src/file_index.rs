@@ -61,6 +61,17 @@ impl FileIndex {
         current
     }
 
+    /// List each file path once, in sorted order, including conflicted files.
+    pub fn paths(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for revision in &self.revisions {
+            paths.push(revision.path.clone());
+        }
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
     /// Count all stored revisions, not just the current versions of a file.
     pub fn len(&self) -> usize {
         self.revisions.len()

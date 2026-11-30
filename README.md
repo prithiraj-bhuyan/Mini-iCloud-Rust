@@ -133,39 +133,27 @@ Stored revisions: 2
 Inserted duplicate revision: false
 Current revisions for notes.txt: 1
 Current revision ID: RevisionId { replica: 1, seq: 3 }
-Blob storage directory: data/blobs
-Content-based blob ID: b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
-Stored blob ID: b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
-Read blob bytes: 11
-Read matches original: true
-Saved revisions in database: 0
-Restored revisions in file index: 0
-Restored current revisions for notes.txt: 0
-Local replica ID: 1
-Local sequence before sample: 0
+Local storage demo:
 Created sample revision: true
-Published revisions in file index: 1
-Published notes.txt bytes: 11
+Stored file: notes.txt
+Current sample revision: RevisionId { replica: 1, seq: 1 }
+Read sample bytes: 11
 ```
 
-The example uses client ID 1 and allocates its next sequence in memory. Persistent
-client state and the sample publication path are now saved in SQLite; general file editing will follow. The version vector now
-supports creating an empty value, reading entries, incrementing a sequence, and
-merging known prefixes with a maximum per replica, and checking whether a revision
-is covered by a known prefix. Revision sequences start at 1; sequence zero is
-not a valid revision. The peer example starts with
-client 1 at sequence 2 and client 2 at sequence 1. Merging summaries does not
-transfer file contents or revision records; the later sync layer must ensure
-those revisions are available before advertising them as known. Restarting this
-setup example resets its in-memory state; it must not be used as a persistent
-revision allocator yet.
+The first examples demonstrate version vectors and revision selection in memory.
+Their placeholder blob IDs are never persisted. The final local-storage demo uses
+`LocalStore` to open `data/`, create `notes.txt` only if missing, and read its bytes.
+It uses the saved client ID and allocates revision sequences in SQLite.
 
-The command creates `data/blobs` relative to the working directory if needed.
-Existing contents are left in place, and `/data/` is excluded from Git.
-The command stores the sample bytes `hello world` in that directory, using the
-printed hash as the filename. Repeating the command reuses the existing blob
-without overwriting it. No server is started and no user files are read or synced.
-Dependencies and server/client commands will be documented as they are added.
+On a fresh database the sample revision is `(1, 1)`. On another run,
+`Created sample revision` is false and the same revision is read. Existing file
+contents are preserved, and conflicted files return an error rather than being
+overwritten. The sample output assumes the initial `hello world` contents.
+
+The command creates `data/blobs` and `data/metadata.sqlite` relative to the working
+directory. `/data/` is excluded from Git. No server is started and no user folders
+are read or synced. Dependencies and server/client commands will be documented
+as they are added.
 
 ## Comparing histories
 
@@ -285,7 +273,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 65 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 66 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -299,14 +287,14 @@ The tables are created together in a transaction. `revisions` holds each revisio
 ID, path, and blob ID. `revision_context` holds one row per entry in its history
 vector, linked back to the revision with a foreign key. A revision ID is unique
 across all paths. Sequence numbers use decimal text because SQLite integers are
-signed, while our revision sequences are `u64`. The later save/load code will
-convert these values explicitly; SQL text order is not revision order.
+signed, while our revision sequences are `u64`. Save/load code
+converts these values explicitly; SQL text order is not revision order.
 
-`revision_count` reads the number of saved rows before the sample is inserted.
+`revision_count` is a test helper for checking the number of saved rows.
 Opening an existing database does not clear it. The demo now saves and loads one
 sample revision; the earlier in-memory examples are not persisted. Persistent
-replica identities, general edit publication, and full crash recovery still need
-to be implemented. Database setup uses blocking calls and will need a suitable
+replica identities and local commits are implemented. Networking, folder
+integration, and full crash-recovery testing remain. Database setup uses blocking calls and will need a suitable
 owner outside Tokio's async workers when networking is added.
 
 `VersionVector::entries()` returns an owned vector of `(replica, sequence)` pairs
@@ -342,11 +330,10 @@ At startup the example now loads saved metadata and passes each record through
 sequences and contexts containing their own revision ID. Current versions are
 then derived from the restored history, keeping concurrent edits. A test checks
 that two concurrent edits remain current after closing and reopening the database.
-Restoring metadata does not yet verify every blob or rebuild the client's sync
-clock. The demo reads the current `notes.txt` blobs through the restored metadata
-and verifies their hashes using `BlobStore::get`.
+`LocalStore::open` verifies all referenced blobs and rebuilds the known version
+vector from complete histories. The demo reads `notes.txt` through this store.
 
-For an empty database, the demo initializes the local owner and commits a
+When `notes.txt` is missing, the demo uses the initialized local owner to commit a
 revision for `notes.txt`, pointing to the already stored `hello world` blob.
 For a fresh owner this revision is `(1, 1)`. The revision, context, and local
 counter are saved together before the record is added to the live index. If
@@ -355,10 +342,9 @@ blob may remain.
 This ordering avoids publishing metadata before its blob has been stored. The
 blob and database are separate storage operations, not one shared transaction.
 
-On a second run, the saved and restored counts are 1 and `Created sample revision`
-is false. The final published count remains 1 and the file still has 11 bytes.
-The local replica remains 1, and the sequence printed before the sample is now
-1. The sample uses the persistent allocator rather than a fixed revision ID.
+On a second run, `Created sample revision` is false and the same current sample
+revision is printed. The demo uses the persistent allocator rather than a fixed
+revision ID.
 
 A storage integration test saves a blob and its revision, closes both stores,
 reopens them, and rebuilds the file index. It then reads the original bytes using
@@ -419,9 +405,9 @@ initializes or recovers the saved owner. Errors stop opening the store rather
 than silently dropping damaged records. Verification currently reads whole
 blobs, including older revisions.
 
-The existing demo still uses the individual components. We will connect it to
-`LocalStore` after adding file operations and tests. Opening now also rebuilds a version vector from complete per-replica histories
-and checks that saved contexts are covered by those histories.
+The demo now uses `LocalStore` for its real storage operations. Opening also
+rebuilds a version vector from complete per-replica histories and checks that
+saved contexts are covered by those histories.
 
 `LocalStore::read(path)` returns the bytes of the single current revision. A
 missing path returns a file-not-found error; concurrent current revisions return
@@ -453,3 +439,19 @@ paths, and continuing after reopening. Failed blob writes and failed metadata
 commits must preserve the live index, known history, and counter. Recovery tests
 reject initial or middle gaps, missing context history, and inconsistent owner
 counters. Conflicted writes and empty paths must fail before storing new blobs.
+
+`LocalStore::current_revisions(path)` exposes borrowed metadata for the current
+versions without allowing callers to change the stored records. The demo uses
+this to check whether its sample exists and print the saved revision ID. The
+blob directory accessor and raw metadata count are compiled only for tests,
+where they support storage assertions.
+
+`LocalStore::list()` returns sorted file paths, with each path appearing once.
+The index gathers the paths, sorts them, and removes adjacent duplicates. Older
+revisions and concurrent versions do not produce duplicate file entries. A
+conflicted file remains visible; `current_revisions(path)` exposes its versions.
+The demo prints each returned path as `Stored file: ...`.
+
+The listing test starts with an empty store, adds concurrent versions and local
+updates, then checks that paths are sorted and unique before and after reopening.
+The conflicted file stays visible with both current versions.

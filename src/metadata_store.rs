@@ -223,6 +223,7 @@ impl MetadataStore {
     }
 
     /// Count all saved revisions, including older and conflicting versions.
+    #[cfg(test)]
     pub fn revision_count(&self) -> rusqlite::Result<i64> {
         self.connection.query_row(
             "SELECT COUNT(*) FROM revisions",

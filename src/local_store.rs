@@ -82,6 +82,16 @@ impl LocalStore {
         Ok(revision)
     }
 
+    /// List stored file paths, including files that need conflict resolution.
+    pub fn list(&self) -> Vec<String> {
+        self.index.paths()
+    }
+
+    /// Borrow the current versions so callers can inspect IDs and conflicts.
+    pub fn current_revisions(&self, path: &str) -> Vec<&FileRevision> {
+        self.index.current_revisions(path)
+    }
+
     /// Read a file only when it has one current version.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         let current = self.index.current_revisions(path);

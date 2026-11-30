@@ -6,12 +6,11 @@ mod metadata_store;
 mod revision;
 mod version_vector;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::blob_store::BlobStore;
 use crate::file_index::FileIndex;
 use crate::file_revision::FileRevision;
-use crate::metadata_store::MetadataStore;
+use crate::local_store::LocalStore;
 use crate::revision::RevisionId;
 use crate::version_vector::VersionVector;
 
@@ -80,83 +79,23 @@ fn main() -> Result<(), String> {
         println!("Current revision ID: {:?}", revision.id);
     }
 
-    let blob_store = match BlobStore::new(PathBuf::from("data/blobs")) {
-        Ok(store) => store,
-        Err(error) => return Err(error.to_string()),
-    };
-    println!("Blob storage directory: {}", blob_store.root().display());
-
-    let example_contents = b"hello world";
-    let example_blob_id = BlobStore::id_for(example_contents);
-    println!("Content-based blob ID: {}", example_blob_id);
-
-    let stored_blob_id = match blob_store.put(example_contents) {
-        Ok(blob_id) => blob_id,
-        Err(error) => return Err(error.to_string()),
-    };
-    println!("Stored blob ID: {}", stored_blob_id);
-
-    let read_contents = match blob_store.get(&stored_blob_id) {
-        Ok(contents) => contents,
-        Err(error) => return Err(error.to_string()),
-    };
-    println!("Read blob bytes: {}", read_contents.len());
-    println!("Read matches original: {}", read_contents.as_slice() == example_contents);
-
-    let mut metadata_store = match MetadataStore::open(Path::new("data/metadata.sqlite")) {
-        Ok(store) => store,
-        Err(error) => return Err(error.to_string()),
-    };
-    let saved_revisions = match metadata_store.revision_count() {
-        Ok(count) => count,
-        Err(error) => return Err(error.to_string()),
-    };
-    println!("Saved revisions in database: {}", saved_revisions);
-
-    let loaded_revisions = match metadata_store.load_revisions() {
-        Ok(revisions) => revisions,
-        Err(error) => return Err(error.to_string()),
-    };
-    let mut restored_index = FileIndex::new();
-    for revision in loaded_revisions {
-        restored_index.add_revision(revision)?;
-    }
-    println!("Restored revisions in file index: {}", restored_index.len());
-    println!(
-        "Restored current revisions for notes.txt: {}",
-        restored_index.current_revisions("notes.txt").len(),
-    );
-
-    let (local_replica, last_seq) = match metadata_store.initialize_replica(1) {
-        Ok(state) => state,
-        Err(error) => return Err(error.to_string()),
-    };
-    println!("Local replica ID: {}", local_replica);
-    println!("Local sequence before sample: {}", last_seq);
-
-    // Seed only an empty demo database, using its persistent ID allocator.
+    println!("Local storage demo:");
+    let mut store = LocalStore::open(Path::new("data"), 1)?;
     let mut created_sample_revision = false;
-    if restored_index.len() == 0 {
-        let revision = metadata_store.commit_local_revision(
-            String::from("notes.txt"),
-            stored_blob_id,
-            VersionVector::new(),
-        )?;
-
-        // The revision and counter are committed before memory is updated.
-        restored_index.add_revision(revision)?;
+    if store.current_revisions("notes.txt").is_empty() {
+        store.write("notes.txt", b"hello world")?;
         created_sample_revision = true;
     }
     println!("Created sample revision: {}", created_sample_revision);
-    println!("Published revisions in file index: {}", restored_index.len());
-
-    for revision in restored_index.current_revisions("notes.txt") {
-        let contents = match blob_store.get(&revision.blob_id) {
-            Ok(contents) => contents,
-            Err(error) => return Err(error.to_string()),
-        };
-        println!("Published notes.txt bytes: {}", contents.len());
+    for path in store.list() {
+        println!("Stored file: {}", path);
     }
+
+    for revision in store.current_revisions("notes.txt") {
+        println!("Current sample revision: {:?}", revision.id);
+    }
+    let contents = store.read("notes.txt")?;
+    println!("Read sample bytes: {}", contents.len());
 
     Ok(())
 }
