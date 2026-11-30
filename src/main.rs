@@ -126,24 +126,24 @@ fn main() -> Result<(), String> {
         restored_index.current_revisions("notes.txt").len(),
     );
 
-    // Seed only an empty demo database. This is not a general revision allocator.
+    let (local_replica, last_seq) = match metadata_store.initialize_replica(1) {
+        Ok(state) => state,
+        Err(error) => return Err(error.to_string()),
+    };
+    println!("Local replica ID: {}", local_replica);
+    println!("Local sequence before sample: {}", last_seq);
+
+    // Seed only an empty demo database, using its persistent ID allocator.
     let mut created_sample_revision = false;
     if restored_index.len() == 0 {
-        let revision = FileRevision {
-            id: RevisionId { replica: 1, seq: 1 },
-            path: String::from("notes.txt"),
-            blob_id: stored_blob_id,
-            context: VersionVector::new(),
-        };
+        let revision = metadata_store.commit_local_revision(
+            String::from("notes.txt"),
+            stored_blob_id,
+            VersionVector::new(),
+        )?;
 
-        // Check the candidate first, but expose it only after the database commit.
-        let mut updated_index = restored_index.clone();
-        updated_index.add_revision(revision.clone())?;
-        match metadata_store.insert_revision(&revision) {
-            Ok(()) => {}
-            Err(error) => return Err(error.to_string()),
-        }
-        restored_index = updated_index;
+        // The revision and counter are committed before memory is updated.
+        restored_index.add_revision(revision)?;
         created_sample_revision = true;
     }
     println!("Created sample revision: {}", created_sample_revision);

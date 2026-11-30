@@ -132,8 +132,8 @@ impl MetadataStore {
         Ok(revision)
     }
 
-    /// Insert an already validated record without advancing the local edit counter.
-    /// Use commit_local_revision for new edits from this database's owner.
+    /// Insert fixtures without advancing the local edit counter.
+    #[cfg(test)]
     pub fn insert_revision(&mut self, revision: &FileRevision) -> rusqlite::Result<()> {
         let transaction = self.connection.transaction()?;
         Self::insert_revision_rows(&transaction, revision)?;

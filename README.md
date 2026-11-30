@@ -138,13 +138,15 @@ Read matches original: true
 Saved revisions in database: 0
 Restored revisions in file index: 0
 Restored current revisions for notes.txt: 0
+Local replica ID: 1
+Local sequence before sample: 0
 Created sample revision: true
 Published revisions in file index: 1
 Published notes.txt bytes: 11
 ```
 
 The example uses client ID 1 and allocates its next sequence in memory. Persistent
-client identities and the write path that publishes revisions will be added later. The version vector now
+client state and the sample publication path are now saved in SQLite; general file editing will follow. The version vector now
 supports creating an empty value, reading entries, incrementing a sequence, and
 merging known prefixes with a maximum per replica, and checking whether a revision
 is covered by a known prefix. Revision sequences start at 1; sequence zero is
@@ -341,30 +343,31 @@ Restoring metadata does not yet verify every blob or rebuild the client's sync
 clock. The demo reads the current `notes.txt` blobs through the restored metadata
 and verifies their hashes using `BlobStore::get`.
 
-For an empty database, the demo inserts revision `(1, 1)` for `notes.txt`, pointing
-to the already stored `hello world` blob. It validates a candidate index, commits
-the revision and context, then replaces the live index. If metadata insertion
-fails, the live index is unchanged; the complete unreferenced blob may remain.
+For an empty database, the demo initializes the local owner and commits a
+revision for `notes.txt`, pointing to the already stored `hello world` blob.
+For a fresh owner this revision is `(1, 1)`. The revision, context, and local
+counter are saved together before the record is added to the live index. If
+metadata insertion fails, the live index is unchanged; the complete unreferenced
+blob may remain.
 This ordering avoids publishing metadata before its blob has been stored. The
 blob and database are separate storage operations, not one shared transaction.
 
 On a second run, the saved and restored counts are 1 and `Created sample revision`
 is false. The final published count remains 1 and the file still has 11 bytes.
-This fixed sample ID is used only for seeding an empty demo database, not for
-allocating IDs for future edits.
+The local replica remains 1, and the sequence printed before the sample is now
+1. The sample uses the persistent allocator rather than a fixed revision ID.
 
 A storage integration test saves a blob and its revision, closes both stores,
 reopens them, and rebuilds the file index. It then reads the original bytes using
 the blob ID recovered from the current revision. This checks normal restart
 recovery across both stores; it does not simulate a crash or power loss.
 
-The `local_replica` table will hold this database owner's replica ID and last
+The `local_replica` table holds this database owner's replica ID and last
 committed local sequence. Its `singleton` key must be 1, so only one owner row
-can exist. `last_seq` is text to preserve the full `u64` range. This step only
-creates the table; initialization and edit allocation will follow. Initialization
-must account for existing demo revisions rather than resetting their sequence.
-A future local edit will save its revision and advance `last_seq` in the same
-transaction, so a failed edit does not consume a sequence number. Each client
+can exist. `last_seq` is text to preserve the full `u64` range. Initialization
+accounts for existing demo revisions rather than resetting their sequence.
+A local commit saves its revision and advances `last_seq` in the same transaction,
+so a failed edit does not consume a sequence number. Each client
 will use its own database and a distinct replica ID.
 
 `MetadataStore::initialize_replica(initial_replica)` returns the saved owner and
@@ -373,10 +376,9 @@ a later call preserves the stored ID. First setup parses sequences of existing
 revisions from that replica and saves their numeric maximum, or zero if none
 exist. Other replicas do not affect this local counter. An immediate transaction
 serializes this setup with other writers. The counter is not a sync version
-vector and does not prove that earlier records are present. The method is not
-yet called by the demo; upcoming local edits must advance the counter and save
-their revision in one transaction rather than calling the older insert method
-after initialization.
+vector and does not prove that earlier records are present. The demo now calls
+this method before publishing its sample. Existing databases with the old sample
+revision initialize at sequence 1 rather than reusing that ID.
 
 Replica-initialization tests cover preserving the owner after reopening, numeric
 sequence ordering (`10` is newer than `9`), ignoring other replicas' sequences,
@@ -392,12 +394,11 @@ is rejected. The caller must initialize the owner, store the blob first, and
 supply an accurate known history; this method does not check blob availability
 or verify the existence of all revisions summarized by the context.
 
-Both insertion methods use `insert_revision_rows`, a private helper that writes
-rows without committing. This lets each caller control its transaction. The
-older `insert_revision` does not update the local counter and must not be used
-for new owner edits. The demo still uses its original seed path until we test
-and connect local publication. The in-memory index must be updated only after
-`commit_local_revision` succeeds.
+`commit_local_revision` uses `insert_revision_rows`, a private helper that writes
+rows without committing. The tests also use it through a fixture-only
+`insert_revision` method, compiled only for tests. Fixture insertion does not
+update the local counter. The demo updates its in-memory index only after
+`commit_local_revision` succeeds. A separate receive path will be added for sync.
 
 Local-commit tests check consecutive IDs across reopening, context-insert and
 counter-update failures, stale or future local context, and sequence exhaustion.
