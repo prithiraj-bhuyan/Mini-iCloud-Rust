@@ -83,6 +83,9 @@ pub fn router_linked(
         folder,
     };
     Router::new()
+        .route("/", get(crate::web::index))
+        .route("/favicon.svg", get(crate::web::favicon))
+        .route("/assets/{*path}", get(crate::web::asset))
         .route("/health", get(health))
         .route("/api", post(handle))
         .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES))
@@ -133,7 +136,18 @@ async fn handle(
                         "storage lock is unavailable",
                     )
                 })?;
-                execute(&mut store, request, state.sync.as_ref())?
+                if matches!(&request, Request::Info) {
+                    Response::Info {
+                        info: crate::protocol::NodeInfo {
+                            replica: store.replica_id(),
+                            max_file_bytes: MAX_FILE_BYTES,
+                            sync_enabled: state.sync.is_some(),
+                            folder_linked: state.folder.is_some(),
+                        },
+                    }
+                } else {
+                    execute(&mut store, request, state.sync.as_ref())?
+                }
             }
         };
         let body = serde_json::to_vec(&response).map_err(|_| {
@@ -297,11 +311,13 @@ fn execute(
     sync: Option<&SyncControl>,
 ) -> Result<Response, Failure> {
     match request {
-        Request::FolderAdopt { .. } | Request::FolderAccept { .. } => Err(Failure::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ErrorCode::Internal,
-            "folder request was not dispatched",
-        )),
+        Request::Info | Request::FolderAdopt { .. } | Request::FolderAccept { .. } => {
+            Err(Failure::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorCode::Internal,
+                "request was not dispatched",
+            ))
+        }
         Request::Summary => Ok(Response::Summary {
             known: store.known(),
         }),
@@ -407,9 +423,14 @@ fn execute(
                 status: Some(control.status().map_err(Failure::storage)?),
             })
         }
-        Request::List => {
+        Request::List | Request::Catalog => {
+            let paths = if matches!(request, Request::Catalog) {
+                store.all_paths()
+            } else {
+                store.list()
+            };
             let mut files = Vec::new();
-            for path in store.list() {
+            for path in paths {
                 let current = versions(store, &path);
                 files.push(FileSummary {
                     path,

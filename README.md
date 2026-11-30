@@ -9,7 +9,8 @@ operations over HTTP, and synchronizes independent stores while preserving
 conflicts. Local edits and imported batches are committed atomically in SQLite.
 Clients can sync manually or run a Tokio background worker with pause/resume
 controls. Linked working folders import native edits and apply received files
-with checkpoints and recovery archives. The browser demo is still to come.
+with checkpoints and recovery archives. The Cirrus browser demo now provides file browsing, editing, uploads, and
+conflict review. See [BROWSER_DEMO.md](BROWSER_DEMO.md) for the three-node demo.
 
 ## What we will build
 
@@ -47,28 +48,18 @@ edits can happen offline; publishing them to the server requires a connection.
 
 We will start with manual sync and whole-file transfers. The first demo can run
 on one computer using a server process and two client folders. Server replication
-and accounts are outside the initial scope. A browser demo will be added after
-the Rust backend is complete and tested.
+and accounts are outside the initial scope. The browser demo is now available after the backend sections below.
 
-## Planned browser demo
+## Browser demo
 
-Build the full Rust backend first, continuing one small piece at a time. Add a
-basic HTML/CSS/JavaScript interface at the end. The interface will use the same
-backend operations as the command-line clients; storage, conflict handling, and
-sync rules will stay in Rust.
+Cirrus is a React interface served by each Rust node. It includes light and dark
+modes, a file browser, previews, a text editor, uploads, deleted-file recovery,
+and explicit conflict choices. Open two different node addresses to demonstrate
+real sync between separate stores.
 
-The demo should support uploads, file and folder views, text editing, deletion,
-and drag-and-drop where practical. Two tabs will represent separate clients,
-with separate local folders, revision histories, and sync state. They must show
-actual synchronization rather than two views of the same server state.
-
-Design backend operations so both interfaces can list files and revisions,
-read content, save edits, delete files, resolve conflicts, and inspect sync status.
-Provide per-client pause/resume controls and activity events so the demo can show
-offline edits, catch-up, and conflict resolution. The backend file operations,
-status, and pause/resume controls are implemented. The browser interactions and
-activity feed remain to be built. Folder upload is a sequence of file operations,
-not a folder-wide transaction.
+See [BROWSER_DEMO.md](BROWSER_DEMO.md) for run commands, frontend development,
+and a short demo walkthrough. The compiled UI is checked into `web/` and embedded
+in the Rust binary. The backend continues to own all storage and sync rules.
 
 ## Current structure
 
@@ -294,7 +285,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 128 tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are also tests for the version-vector entry snapshot and browser endpoints. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -487,8 +478,8 @@ known for the path; the older records and blobs remain stored.
 Normal writes and resolution share the private `save_contents` publication
 method, keeping blob storage, metadata commit, and in-memory updates in one
 place. Resolution currently selects existing bytes; manually combining versions
-and checking a browser's previously displayed revision set will be added when
-the user-facing editing flow is implemented.
+is a future option. The HTTP layer already checks the complete revision set
+reviewed by the browser before accepting a choice.
 
 Conflict-resolution tests choose either side and check recovery after reopening.
 They verify that old records remain stored while only the new resolution stays
@@ -586,7 +577,7 @@ cargo clippy --all-targets
 The local storage section now includes reads, writes, listing, deletion,
 recreation, and explicit conflict resolution. Networking now exposes these operations through a Tokio HTTP server and reusable
 Rust client. Sync now exchanges verified blobs and causal revision batches,
-with retries, catch-up, and pause/resume. Working-folder integration is also implemented. The browser demo comes next.
+with retries, catch-up, and pause/resume. Working-folder integration is also implemented. The Cirrus browser demo is now available in [BROWSER_DEMO.md](BROWSER_DEMO.md).
 
 ## HTTP networking
 

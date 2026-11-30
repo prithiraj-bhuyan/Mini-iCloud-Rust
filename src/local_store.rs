@@ -34,6 +34,11 @@ pub struct LocalStore {
 }
 
 impl LocalStore {
+    /// Stable identity saved with this store.
+    pub fn replica_id(&self) -> ReplicaId {
+        self.replica
+    }
+
     /// Open storage, verify saved blobs, and rebuild the revision index.
     /// initial_replica is used only if the database has no saved owner.
     pub fn open(root: &Path, initial_replica: ReplicaId) -> Result<Self, String> {

@@ -16,6 +16,7 @@ mod revision;
 mod server;
 mod sync;
 mod version_vector;
+mod web;
 
 use std::path::Path;
 

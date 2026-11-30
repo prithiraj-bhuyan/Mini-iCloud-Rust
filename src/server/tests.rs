@@ -499,3 +499,101 @@ fn wire_round_trip_preserves_tombstones_binary_bytes_and_full_u64_sequences() {
         other => panic!("unexpected message: {:?}", other),
     }
 }
+
+#[tokio::test]
+async fn browser_info_and_catalog_include_deleted_heads() {
+    let directory = tempfile::tempdir().unwrap();
+    let server = TestServer::start(directory.path(), 41).await;
+    let response = server.client.request(&Request::Info).await.unwrap();
+    match response {
+        Response::Info { info } => {
+            assert_eq!(info.replica, 41);
+            assert_eq!(info.max_file_bytes, MAX_FILE_BYTES);
+            assert!(!info.sync_enabled);
+            assert!(!info.folder_linked);
+        }
+        other => panic!("expected node info, got {:?}", other),
+    }
+    let written = committed(
+        server
+            .client
+            .request(&Request::Write {
+                path: String::from("restore.txt"),
+                contents: b"keep these bytes".to_vec(),
+                expected: vec![],
+            })
+            .await
+            .unwrap(),
+    );
+    let removed = committed(
+        server
+            .client
+            .request(&Request::Delete {
+                path: written.path.clone(),
+                expected: vec![written.id],
+            })
+            .await
+            .unwrap(),
+    );
+    match server.client.request(&Request::List).await.unwrap() {
+        Response::Files { files } => assert!(files.is_empty()),
+        other => panic!("expected visible files, got {:?}", other),
+    }
+    match server.client.request(&Request::Catalog).await.unwrap() {
+        Response::Files { files } => {
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].versions, vec![removed]);
+        }
+        other => panic!("expected catalog, got {:?}", other),
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn browser_assets_are_embedded_and_have_safe_headers() {
+    let directory = tempfile::tempdir().unwrap();
+    let server = TestServer::start(directory.path(), 42).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let response = http.get(format!("{}/", server.url)).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+    assert_eq!(
+        response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+    assert!(response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .contains("object-src 'none'"));
+    let html = response.text().await.unwrap();
+    assert!(html.contains("Cirrus"));
+    let asset = html
+        .split("src=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    assert!(asset.starts_with("/assets/"));
+    let response = http
+        .get(format!("{}{}", server.url, asset))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert!(response.headers()[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .contains("javascript"));
+    let response = http
+        .get(format!("{}/assets/missing.js", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    server.stop().await;
+}

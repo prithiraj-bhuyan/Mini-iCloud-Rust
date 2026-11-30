@@ -19,7 +19,7 @@ process per storage root, and do not open that root with local commands while
 the server is running. The server maintains a live in-memory index.
 
 The current server binds only to loopback addresses. It has no login system or
-server-side HTTPS. The browser demo will eventually use the same API.
+server-side HTTPS. The Cirrus browser demo uses the same API.
 
 ## Try requests
 
@@ -137,3 +137,16 @@ A node with a linked working folder additionally accepts `folder_adopt` and
 `folder_accept`, each with `path` and the current `expected` ID set. These choices
 run under the folder and store locks and reject stale requests. `sync_status`
 includes a separate folder report/error. See [FOLDERS.md](FOLDERS.md).
+
+
+## Browser endpoints
+
+Each node also serves the embedded Cirrus page at `/`, its icon at `/favicon.svg`,
+and built assets at `/assets/`. The page and icon revalidate; hashed assets can
+be cached. Uploaded files are never served as executable web pages.
+
+`{"action":"info"}` returns the replica ID, per-file byte limit, and whether sync
+and a native folder are configured. `{"action":"catalog"}` returns current heads
+for every path, including deletions. `list` keeps its original live-only behavior.
+The catalog supports the browser's Recently deleted view. Existing version checks
+still apply to every browser mutation. See [BROWSER_DEMO.md](BROWSER_DEMO.md).

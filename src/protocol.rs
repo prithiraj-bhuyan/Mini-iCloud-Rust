@@ -13,6 +13,8 @@ pub const MAX_SYNC_BATCH: usize = 64;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Info,
+    Catalog,
     FolderAdopt {
         path: String,
         expected: Vec<RevisionId>,
@@ -77,6 +79,9 @@ pub struct FileSummary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    Info {
+        info: NodeInfo,
+    },
     Folder {
         report: FolderReport,
     },
@@ -166,4 +171,13 @@ pub struct SyncStatus {
 pub struct FolderStatus {
     pub last_report: Option<FolderReport>,
     pub last_error: Option<String>,
+}
+
+/// Capabilities shown by the browser for the node it is connected to.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NodeInfo {
+    pub replica: crate::revision::ReplicaId,
+    pub max_file_bytes: usize,
+    pub sync_enabled: bool,
+    pub folder_linked: bool,
 }

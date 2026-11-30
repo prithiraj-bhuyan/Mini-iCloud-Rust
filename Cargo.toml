@@ -15,3 +15,4 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 cap-std = "4.0.3"
 unicode-normalization = "0.1"
 libc = "0.2"
+rust-embed = { version = "8.14", features = ["debug-embed", "deterministic-timestamps"] }

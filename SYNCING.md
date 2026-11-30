@@ -154,7 +154,7 @@ Known vectors are arrays of `[replica, sequence]` pairs. The network's 1 MiB blo
 and 8 MiB JSON message limits still apply. This implementation keeps full history
 and uses simple in-memory scans, not a compacted or indexed sync log. It transfers
 whole files. Working-folder import and materialization are described in [FOLDERS.md](FOLDERS.md).
-The browser UI remains a separate section.
+The Cirrus browser UI is described in [BROWSER_DEMO.md](BROWSER_DEMO.md).
 
 ## Checks
 
