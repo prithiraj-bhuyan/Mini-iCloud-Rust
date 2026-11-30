@@ -1,4 +1,5 @@
 mod blob_store;
+mod cli;
 mod file_index;
 mod file_path;
 mod file_revision;
@@ -16,6 +17,10 @@ use crate::revision::RevisionId;
 use crate::version_vector::VersionVector;
 
 fn main() -> Result<(), String> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if !arguments.is_empty() {
+        return cli::run(&arguments);
+    }
     println!("Mini iCloud: project setup is ready.");
 
     let mut known_revisions = VersionVector::new();
@@ -29,23 +34,42 @@ fn main() -> Result<(), String> {
     peer_version.increment(1);
     peer_version.increment(2);
 
-    println!("Our history covers peer before merge: {}", known_revisions.covers(&peer_version));
-    println!("Peer history covers ours before merge: {}", peer_version.covers(&known_revisions));
+    println!(
+        "Our history covers peer before merge: {}",
+        known_revisions.covers(&peer_version)
+    );
+    println!(
+        "Peer history covers ours before merge: {}",
+        peer_version.covers(&known_revisions)
+    );
 
     known_revisions.merge(&peer_version);
     println!("After merge, client 1 sequence: {}", known_revisions.get(1));
     println!("After merge, client 2 sequence: {}", known_revisions.get(2));
-    println!("Our history covers peer after merge: {}", known_revisions.covers(&peer_version));
+    println!(
+        "Our history covers peer after merge: {}",
+        known_revisions.covers(&peer_version)
+    );
 
-    println!("Knows the example revision: {}", known_revisions.contains(example_revision));
+    println!(
+        "Knows the example revision: {}",
+        known_revisions.contains(example_revision)
+    );
     let missing_revision = RevisionId { replica: 2, seq: 2 };
-    println!("Knows client 2 revision 2: {}", known_revisions.contains(missing_revision));
+    println!(
+        "Knows client 2 revision 2: {}",
+        known_revisions.contains(missing_revision)
+    );
 
     // Capture the writer's history before allocating the new revision's ID.
     let context = known_revisions.clone();
     let file_seq = known_revisions.increment(1);
     let file_revision = FileRevision {
-        id: RevisionId { replica: 1, seq: file_seq },
+        is_deleted: false,
+        id: RevisionId {
+            replica: 1,
+            seq: file_seq,
+        },
         path: String::from("notes.txt"),
         blob_id: String::from("example-blob"),
         context,
@@ -54,18 +78,25 @@ fn main() -> Result<(), String> {
     println!("File: {}", file_revision.path);
     println!("File revision: {:?}", file_revision.id);
     println!("Blob: {}", file_revision.blob_id);
-    println!("Based on client 1 sequence: {}", file_revision.context.get(1));
+    println!(
+        "Based on client 1 sequence: {}",
+        file_revision.context.get(1)
+    );
     for (replica, seq) in file_revision.context.entries() {
         println!("Context entry: client {}, sequence {}", replica, seq);
     }
 
     let earlier_revision = FileRevision {
+        is_deleted: false,
         id: example_revision,
         path: String::from("notes.txt"),
         blob_id: String::from("earlier-example-blob"),
         context: VersionVector::new(),
     };
-    println!("New file revision supersedes earlier revision: {}", file_revision.supersedes(&earlier_revision));
+    println!(
+        "New file revision supersedes earlier revision: {}",
+        file_revision.supersedes(&earlier_revision)
+    );
 
     let mut file_index = FileIndex::new();
     file_index.add_revision(earlier_revision)?;
@@ -75,7 +106,10 @@ fn main() -> Result<(), String> {
     println!("Inserted duplicate revision: {}", inserted_duplicate);
 
     let current_revisions = file_index.current_revisions("notes.txt");
-    println!("Current revisions for notes.txt: {}", current_revisions.len());
+    println!(
+        "Current revisions for notes.txt: {}",
+        current_revisions.len()
+    );
     for revision in current_revisions {
         println!("Current revision ID: {:?}", revision.id);
     }
@@ -94,9 +128,16 @@ fn main() -> Result<(), String> {
 
     for revision in store.current_revisions("notes.txt") {
         println!("Current sample revision: {:?}", revision.id);
+        if revision.is_deleted {
+            println!("Sample has a deletion revision.");
+        }
     }
-    let contents = store.read("notes.txt")?;
-    println!("Read sample bytes: {}", contents.len());
+    if store.list().contains(&String::from("notes.txt")) {
+        let contents = store.read("notes.txt")?;
+        println!("Read sample bytes: {}", contents.len());
+    } else {
+        println!("Sample is deleted; keeping its saved history.");
+    }
 
     Ok(())
 }

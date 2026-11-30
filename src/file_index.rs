@@ -27,7 +27,9 @@ impl FileIndex {
                 if existing == &revision {
                     return Ok(false);
                 }
-                return Err(String::from("revision ID already belongs to different metadata"));
+                return Err(String::from(
+                    "revision ID already belongs to different metadata",
+                ));
             }
         }
 
@@ -61,7 +63,22 @@ impl FileIndex {
         current
     }
 
-    /// List each file path once, in sorted order, including conflicted files.
+    /// A live version concurrent with another version needs an explicit choice.
+    /// Concurrent deletes all mean the file is absent and are not a visible conflict.
+    pub fn has_conflict(&self, path: &str) -> bool {
+        let current = self.current_revisions(path);
+        if current.len() < 2 {
+            return false;
+        }
+        for revision in current {
+            if !revision.is_deleted {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// List live and conflicted paths once; hide paths whose heads are all deletes.
     pub fn paths(&self) -> Vec<String> {
         let mut paths = Vec::new();
         for revision in &self.revisions {
@@ -69,7 +86,17 @@ impl FileIndex {
         }
         paths.sort();
         paths.dedup();
-        paths
+
+        let mut visible = Vec::new();
+        for path in paths {
+            for revision in self.current_revisions(&path) {
+                if !revision.is_deleted {
+                    visible.push(path);
+                    break;
+                }
+            }
+        }
+        visible
     }
 
     /// Count all stored revisions, not just the current versions of a file.

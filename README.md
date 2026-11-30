@@ -82,6 +82,7 @@ Mini iCloud Project/
         local_store.rs  Shared local storage setup and recovery
         local_store/
             tests.rs  Recovery, reads, conflicts, and damaged-blob tests
+        cli.rs       Local terminal commands
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
         metadata_store.rs  SQLite connection and revision tables
@@ -276,7 +277,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 73 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 86 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -490,3 +491,82 @@ Path tests cover accepted relative names and rejected traversal, absolute names,
 empty components, unsupported separators, and control characters. Store tests
 check that invalid writes create no blobs or revisions and consume no sequence.
 Recovery rejects an invalid saved path without silently rewriting its record.
+
+## Deletion revisions
+
+`FileRevision::is_deleted` distinguishes a normal file revision from a deletion
+record, also called a tombstone. Existing revisions set it to false. SQLite
+stores the flag as 0 or 1. Opening an older database adds the column with a
+default of 0, preserving its saved files. The new flag is saved and loaded with
+the rest of the metadata. Delete operations, reads, listing, recreation, and
+conflict resolution now use the flag.
+
+A deletion retains the previous file's blob reference and records the writer's
+current causal context. It marks the file as deleted without removing stored
+bytes or history.
+Keeping that history lets an offline peer distinguish a deletion from a file
+it has not received yet. Blob cleanup is outside the initial scope.
+
+`LocalStore::delete(path)` creates a tombstone and advances the local sequence
+in the same transaction. Missing files, invalid paths, and conflicted files are
+rejected. Repeating a delete returns file-not-found and consumes no sequence.
+Read and list hide files whose current revisions are all tombstones. Metadata
+inspection still returns those revisions for later synchronization.
+
+A concurrent deletion and edit remain a visible conflict. `resolve` can choose
+the edit or the deletion, saving a new revision that supersedes both. Two
+concurrent deletions both mean the file is absent. A later explicit `write`
+can recreate a deleted file and includes the tombstones in its context.
+The original setup demo preserves deleted samples instead of recreating them.
+
+Deletion tests cover save/reopen/recreate, old revisions arriving after deletes,
+concurrent edits and deletes, failed transactions, damaged retained blobs, and
+upgrading an older database. All referenced blobs remain required during recovery;
+there is no history compaction or garbage collection yet.
+
+## Local terminal commands
+
+Run without arguments for the original setup demo. To use the local storage API:
+
+```bash
+cargo run -- local data 1 list
+cargo run -- local data 1 write notes.txt "hello world"
+cargo run -- local data 1 read notes.txt
+cargo run -- local data 1 versions notes.txt
+cargo run -- local data 1 delete notes.txt
+cargo run -- local data 1 write notes.txt "restored notes"
+```
+
+Each command opens and recovers the store, so separate invocations also exercise
+normal restart recovery. The number after the storage folder is the initial
+replica ID; an existing store keeps its saved owner. `read` prints raw bytes
+without adding a newline. `write` currently takes text from a terminal argument;
+the Rust API accepts arbitrary bytes.
+
+For a conflicted path, inspect the versions and use an origin and sequence from
+that output:
+
+```bash
+cargo run -- local data 1 read-version notes.txt 2 7
+cargo run -- local data 1 resolve notes.txt 2 7
+```
+
+These example IDs must match an actual current version. A deletion has no readable
+file bytes but can be selected by `resolve`. Files from different replicas will
+be exchanged once the sync section is implemented; these commands do not sync.
+
+## Section checkpoints
+
+After each section, run the checks, then commit before starting the next section:
+
+```bash
+cargo fmt
+cargo test
+cargo clippy --all-targets
+```
+
+The local storage section now includes reads, writes, listing, deletion,
+recreation, and explicit conflict resolution. Networking comes next: a Tokio
+server and request interface for these operations. Synchronization will follow
+as a separate section, covering blob/revision exchange, retries, and catch-up.
+Folder integration and the browser demo come afterward.

@@ -6,7 +6,9 @@ pub fn validate(path: &str) -> Result<(), String> {
 
     for component in path.split('/') {
         if component.is_empty() || component == "." || component == ".." {
-            return Err(String::from("file path must contain only named relative components"));
+            return Err(String::from(
+                "file path must contain only named relative components",
+            ));
         }
     }
     for character in path.chars() {

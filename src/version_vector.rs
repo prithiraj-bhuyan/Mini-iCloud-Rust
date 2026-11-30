@@ -31,7 +31,9 @@ impl VersionVector {
     /// Advance this replica's sequence and return the new number.
     pub fn increment(&mut self, replica: ReplicaId) -> u64 {
         let current_seq = self.get(replica);
-        let next_seq = current_seq.checked_add(1).expect("revision sequence exhausted");
+        let next_seq = current_seq
+            .checked_add(1)
+            .expect("revision sequence exhausted");
         self.entries.insert(replica, next_seq);
         next_seq
     }

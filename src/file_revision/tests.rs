@@ -5,6 +5,7 @@ use crate::version_vector::VersionVector;
 #[test]
 fn later_edit_by_same_client_supersedes_the_earlier_revision() {
     let earlier = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 1, seq: 1 },
         path: String::from("notes.txt"),
         blob_id: String::from("first-blob"),
@@ -13,6 +14,7 @@ fn later_edit_by_same_client_supersedes_the_earlier_revision() {
     let mut context = VersionVector::new();
     context.increment(1);
     let later = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 1, seq: 2 },
         path: String::from("notes.txt"),
         blob_id: String::from("second-blob"),
@@ -26,6 +28,7 @@ fn later_edit_by_same_client_supersedes_the_earlier_revision() {
 #[test]
 fn another_client_can_supersede_a_revision_it_has_seen() {
     let earlier = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 1, seq: 1 },
         path: String::from("notes.txt"),
         blob_id: String::from("first-blob"),
@@ -34,6 +37,7 @@ fn another_client_can_supersede_a_revision_it_has_seen() {
     let mut context = VersionVector::new();
     context.increment(1);
     let later = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 2, seq: 1 },
         path: String::from("notes.txt"),
         blob_id: String::from("second-blob"),
@@ -50,12 +54,14 @@ fn independent_edits_do_not_supersede_each_other() {
     let mut shared_history = VersionVector::new();
     shared_history.increment(1);
     let a = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 1, seq: 2 },
         path: String::from("notes.txt"),
         blob_id: String::from("alice-blob"),
         context: shared_history.clone(),
     };
     let b = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 2, seq: 1 },
         path: String::from("notes.txt"),
         blob_id: String::from("bob-blob"),
@@ -69,6 +75,7 @@ fn independent_edits_do_not_supersede_each_other() {
 #[test]
 fn knowledge_of_another_file_does_not_replace_it() {
     let notes = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 1, seq: 1 },
         path: String::from("notes.txt"),
         blob_id: String::from("notes-blob"),
@@ -77,6 +84,7 @@ fn knowledge_of_another_file_does_not_replace_it() {
     let mut context = VersionVector::new();
     context.increment(1);
     let photo = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 2, seq: 1 },
         path: String::from("photo.jpg"),
         blob_id: String::from("photo-blob"),
@@ -91,6 +99,7 @@ fn knowledge_of_another_file_does_not_replace_it() {
 #[test]
 fn a_revision_does_not_supersede_its_duplicate() {
     let revision = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 1, seq: 1 },
         path: String::from("notes.txt"),
         blob_id: String::from("first-blob"),
@@ -105,12 +114,14 @@ fn a_revision_does_not_supersede_its_duplicate() {
 #[test]
 fn an_edit_that_has_seen_both_conflicting_revisions_can_replace_both() {
     let a = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 1, seq: 1 },
         path: String::from("notes.txt"),
         blob_id: String::from("alice-blob"),
         context: VersionVector::new(),
     };
     let b = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 2, seq: 1 },
         path: String::from("notes.txt"),
         blob_id: String::from("bob-blob"),
@@ -120,6 +131,7 @@ fn an_edit_that_has_seen_both_conflicting_revisions_can_replace_both() {
     context.increment(1);
     context.increment(2);
     let resolved = FileRevision {
+        is_deleted: false,
         id: RevisionId { replica: 3, seq: 1 },
         path: String::from("notes.txt"),
         blob_id: String::from("resolved-blob"),

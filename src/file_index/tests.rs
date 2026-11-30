@@ -4,8 +4,15 @@ use crate::revision::{ReplicaId, RevisionId};
 use crate::version_vector::VersionVector;
 
 // Keep test records short without hiding how their histories are built.
-fn revision(replica: ReplicaId, seq: u64, path: &str, blob_id: &str, context: VersionVector) -> FileRevision {
+fn revision(
+    replica: ReplicaId,
+    seq: u64,
+    path: &str,
+    blob_id: &str,
+    context: VersionVector,
+) -> FileRevision {
     FileRevision {
+        is_deleted: false,
         id: RevisionId { replica, seq },
         path: String::from(path),
         blob_id: String::from(blob_id),
@@ -56,7 +63,14 @@ fn reused_id_with_changed_metadata_is_rejected_without_changing_history() {
     let mut different_context = first.clone();
     different_context.context.increment(2);
 
-    for changed in [different_blob, different_path, different_context] {
+    let mut different_deletion = first.clone();
+    different_deletion.is_deleted = true;
+    for changed in [
+        different_blob,
+        different_path,
+        different_context,
+        different_deletion,
+    ] {
         assert!(index.add_revision(changed).is_err());
         assert_eq!(index.len(), 1);
         assert_eq!(index.current_revisions("notes.txt")[0], &first);
@@ -161,4 +175,88 @@ fn current_revision_lookup_keeps_different_paths_separate() {
     assert_eq!(current_ids(&index, "photo.jpg"), vec![(2, 1)]);
     assert!(index.current_revisions("missing.txt").is_empty());
     assert_eq!(index.len(), 2);
+}
+
+#[test]
+fn deletion_hides_a_path_even_if_older_revision_arrives_later() {
+    let original = revision(1, 1, "notes.txt", "blob", VersionVector::new());
+    let mut deletion = revision(
+        1,
+        2,
+        "notes.txt",
+        "blob",
+        VersionVector::from_entries(&[(1, 1)]),
+    );
+    deletion.is_deleted = true;
+    let mut index = FileIndex::new();
+    index.add_revision(deletion).unwrap();
+    index.add_revision(original).unwrap();
+    assert!(index.paths().is_empty());
+    assert_eq!(current_ids(&index, "notes.txt"), vec![(1, 2)]);
+    assert!(!index.has_conflict("notes.txt"));
+    assert_eq!(index.len(), 2);
+}
+
+#[test]
+fn concurrent_delete_and_edit_remain_a_visible_conflict_in_either_order() {
+    let original = revision(1, 1, "notes.txt", "old", VersionVector::new());
+    let context = VersionVector::from_entries(&[(1, 1)]);
+    let mut deletion = revision(1, 2, "notes.txt", "old", context.clone());
+    deletion.is_deleted = true;
+    let edit = revision(2, 1, "notes.txt", "updated", context);
+    for reverse in [false, true] {
+        let mut index = FileIndex::new();
+        index.add_revision(original.clone()).unwrap();
+        if reverse {
+            index.add_revision(edit.clone()).unwrap();
+            index.add_revision(deletion.clone()).unwrap();
+        } else {
+            index.add_revision(deletion.clone()).unwrap();
+            index.add_revision(edit.clone()).unwrap();
+        }
+        assert_eq!(index.paths(), vec![String::from("notes.txt")]);
+        assert_eq!(current_ids(&index, "notes.txt"), vec![(1, 2), (2, 1)]);
+        assert!(index.has_conflict("notes.txt"));
+    }
+}
+
+#[test]
+fn concurrent_deletes_are_hidden_without_a_visible_conflict() {
+    let original = revision(1, 1, "notes.txt", "blob", VersionVector::new());
+    let context = VersionVector::from_entries(&[(1, 1)]);
+    let mut first = revision(1, 2, "notes.txt", "blob", context.clone());
+    let mut second = revision(2, 1, "notes.txt", "blob", context);
+    first.is_deleted = true;
+    second.is_deleted = true;
+    let mut index = FileIndex::new();
+    index.add_revision(original).unwrap();
+    index.add_revision(first).unwrap();
+    index.add_revision(second).unwrap();
+    assert!(index.paths().is_empty());
+    assert!(!index.has_conflict("notes.txt"));
+    assert_eq!(index.current_revisions("notes.txt").len(), 2);
+}
+
+#[test]
+fn a_write_that_observed_deletion_makes_the_path_visible_again() {
+    let mut deletion = revision(
+        1,
+        2,
+        "notes.txt",
+        "old",
+        VersionVector::from_entries(&[(1, 1)]),
+    );
+    deletion.is_deleted = true;
+    let restored = revision(
+        1,
+        3,
+        "notes.txt",
+        "restored",
+        VersionVector::from_entries(&[(1, 2)]),
+    );
+    let mut index = FileIndex::new();
+    index.add_revision(deletion).unwrap();
+    index.add_revision(restored).unwrap();
+    assert_eq!(index.paths(), vec![String::from("notes.txt")]);
+    assert_eq!(current_ids(&index, "notes.txt"), vec![(1, 3)]);
 }

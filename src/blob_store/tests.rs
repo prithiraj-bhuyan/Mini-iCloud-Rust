@@ -86,7 +86,10 @@ fn concurrent_writers_can_store_the_same_blob() {
         let returned_id = handle.join().unwrap().unwrap();
         assert_eq!(returned_id, expected_id);
     }
-    assert_eq!(store.get(&expected_id).unwrap(), b"concurrent contents".to_vec());
+    assert_eq!(
+        store.get(&expected_id).unwrap(),
+        b"concurrent contents".to_vec()
+    );
     assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1);
 }
 
@@ -149,6 +152,9 @@ fn put_refuses_to_overwrite_conflicting_existing_contents() {
     let error = store.put(contents).unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(fs::read(path).unwrap(), b"unexpected existing contents".to_vec());
+    assert_eq!(
+        fs::read(path).unwrap(),
+        b"unexpected existing contents".to_vec()
+    );
     assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1);
 }

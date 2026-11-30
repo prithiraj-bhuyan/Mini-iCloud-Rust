@@ -215,5 +215,8 @@ fn entries_round_trip_without_losing_large_sequences() {
     let restored = VersionVector::from_entries(&original.entries());
 
     assert_eq!(restored, original);
-    assert!(restored.contains(RevisionId { replica: 1, seq: u64::MAX }));
+    assert!(restored.contains(RevisionId {
+        replica: 1,
+        seq: u64::MAX
+    }));
 }

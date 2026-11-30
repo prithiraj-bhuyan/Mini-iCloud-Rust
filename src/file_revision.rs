@@ -6,7 +6,9 @@ use crate::version_vector::VersionVector;
 pub struct FileRevision {
     pub id: RevisionId,
     pub path: String,
+    /// Deletes retain the last file's blob reference; bytes are not removed.
     pub blob_id: String,
+    pub is_deleted: bool,
     /// History known before this revision was created; excludes its own ID.
     pub context: VersionVector,
 }

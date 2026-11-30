@@ -25,6 +25,7 @@ impl MetadataStore {
                 seq TEXT NOT NULL,
                 path TEXT NOT NULL,
                 blob_id TEXT NOT NULL,
+                is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
                 PRIMARY KEY (replica, seq)
             );
 
@@ -44,6 +45,24 @@ impl MetadataStore {
                 last_seq TEXT NOT NULL
             );",
         )?;
+        // Older databases have no deletion column. Existing records remain live files.
+        let mut has_deletion_column = false;
+        {
+            let mut statement = transaction.prepare("PRAGMA table_info(revisions)")?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(1)?;
+                if name == "is_deleted" {
+                    has_deletion_column = true;
+                }
+            }
+        }
+        if !has_deletion_column {
+            transaction.execute_batch(
+                "ALTER TABLE revisions ADD COLUMN is_deleted
+                 INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1));",
+            )?;
+        }
         transaction.commit()?;
 
         Ok(Self { connection })
@@ -55,12 +74,16 @@ impl MetadataStore {
         &mut self,
         initial_replica: ReplicaId,
     ) -> rusqlite::Result<(ReplicaId, u64)> {
-        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let saved = transaction.query_row(
-            "SELECT replica, last_seq FROM local_replica WHERE singleton = 1",
-            [],
-            |row| Ok((row.get(0)?, Self::read_sequence(row, 1)?)),
-        ).optional()?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved = transaction
+            .query_row(
+                "SELECT replica, last_seq FROM local_replica WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, Self::read_sequence(row, 1)?)),
+            )
+            .optional()?;
 
         if let Some(state) = saved {
             transaction.commit()?;
@@ -70,9 +93,8 @@ impl MetadataStore {
         // Existing demo revisions must not have their IDs allocated again.
         let mut last_seq = 0;
         {
-            let mut statement = transaction.prepare(
-                "SELECT seq FROM revisions WHERE replica = ?1",
-            )?;
+            let mut statement =
+                transaction.prepare("SELECT seq FROM revisions WHERE replica = ?1")?;
             let mut rows = statement.query([initial_replica])?;
             while let Some(row) = rows.next()? {
                 let seq = Self::read_sequence(row, 0)?;
@@ -99,35 +121,65 @@ impl MetadataStore {
         blob_id: String,
         context: VersionVector,
     ) -> Result<FileRevision, String> {
-        let transaction = self.connection
+        self.commit_local_change(path, blob_id, context, false)
+    }
+
+    /// Commit a tombstone while retaining the prior file's blob reference.
+    pub fn commit_local_deletion(
+        &mut self,
+        path: String,
+        blob_id: String,
+        context: VersionVector,
+    ) -> Result<FileRevision, String> {
+        self.commit_local_change(path, blob_id, context, true)
+    }
+
+    fn commit_local_change(
+        &mut self,
+        path: String,
+        blob_id: String,
+        context: VersionVector,
+        is_deleted: bool,
+    ) -> Result<FileRevision, String> {
+        let transaction = self
+            .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| error.to_string())?;
-        let (replica, last_seq): (ReplicaId, u64) = transaction.query_row(
-            "SELECT replica, last_seq FROM local_replica WHERE singleton = 1",
-            [],
-            |row| Ok((row.get(0)?, Self::read_sequence(row, 1)?)),
-        ).map_err(|error| error.to_string())?;
+        let (replica, last_seq): (ReplicaId, u64) = transaction
+            .query_row(
+                "SELECT replica, last_seq FROM local_replica WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, Self::read_sequence(row, 1)?)),
+            )
+            .map_err(|error| error.to_string())?;
 
         if context.get(replica) != last_seq {
-            return Err(String::from("local revision context does not match the saved sequence"));
+            return Err(String::from(
+                "local revision context does not match the saved sequence",
+            ));
         }
         let next_seq = match last_seq.checked_add(1) {
             Some(seq) => seq,
             None => return Err(String::from("revision sequence exhausted")),
         };
         let revision = FileRevision {
-            id: RevisionId { replica, seq: next_seq },
+            is_deleted,
+            id: RevisionId {
+                replica,
+                seq: next_seq,
+            },
             path,
             blob_id,
             context,
         };
 
-        Self::insert_revision_rows(&transaction, &revision)
+        Self::insert_revision_rows(&transaction, &revision).map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "UPDATE local_replica SET last_seq = ?1 WHERE singleton = 1",
+                [next_seq.to_string()],
+            )
             .map_err(|error| error.to_string())?;
-        transaction.execute(
-            "UPDATE local_replica SET last_seq = ?1 WHERE singleton = 1",
-            [next_seq.to_string()],
-        ).map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())?;
         Ok(revision)
     }
@@ -148,9 +200,15 @@ impl MetadataStore {
     ) -> rusqlite::Result<()> {
         let seq = revision.id.seq.to_string();
         transaction.execute(
-            "INSERT INTO revisions (replica, seq, path, blob_id)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![revision.id.replica, seq, revision.path, revision.blob_id],
+            "INSERT INTO revisions (replica, seq, path, blob_id, is_deleted)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                revision.id.replica,
+                seq,
+                revision.path,
+                revision.blob_id,
+                revision.is_deleted
+            ],
         )?;
 
         for (known_replica, known_seq) in revision.context.entries() {
@@ -158,7 +216,12 @@ impl MetadataStore {
                 "INSERT INTO revision_context
                  (revision_replica, revision_seq, known_replica, known_seq)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![revision.id.replica, seq, known_replica, known_seq.to_string()],
+                params![
+                    revision.id.replica,
+                    seq,
+                    known_replica,
+                    known_seq.to_string()
+                ],
             )?;
         }
         Ok(())
@@ -172,9 +235,8 @@ impl MetadataStore {
 
         // Finish reading and release the statements before committing the transaction.
         {
-            let mut statement = transaction.prepare(
-                "SELECT replica, seq, path, blob_id FROM revisions",
-            )?;
+            let mut statement = transaction
+                .prepare("SELECT replica, seq, path, blob_id, is_deleted FROM revisions")?;
             let mut rows = statement.query([])?;
             let mut context_statement = transaction.prepare(
                 "SELECT known_replica, known_seq FROM revision_context
@@ -187,6 +249,7 @@ impl MetadataStore {
                 let seq = Self::read_sequence(row, 1)?;
                 let path: String = row.get(2)?;
                 let blob_id: String = row.get(3)?;
+                let is_deleted: bool = row.get(4)?;
                 let mut context_entries = Vec::new();
                 let mut context_rows = context_statement.query(params![replica, seq_text])?;
 
@@ -197,6 +260,7 @@ impl MetadataStore {
                 }
 
                 revisions.push(FileRevision {
+                    is_deleted,
                     id: RevisionId { replica, seq },
                     path,
                     blob_id,
@@ -225,11 +289,8 @@ impl MetadataStore {
     /// Count all saved revisions, including older and conflicting versions.
     #[cfg(test)]
     pub fn revision_count(&self) -> rusqlite::Result<i64> {
-        self.connection.query_row(
-            "SELECT COUNT(*) FROM revisions",
-            [],
-            |row| row.get(0),
-        )
+        self.connection
+            .query_row("SELECT COUNT(*) FROM revisions", [], |row| row.get(0))
     }
 }
 

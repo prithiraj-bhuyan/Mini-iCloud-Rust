@@ -65,13 +65,19 @@ impl BlobStore {
     /// Read a blob only if its name is a valid ID and its bytes match that ID.
     pub fn get(&self, blob_id: &str) -> io::Result<Vec<u8>> {
         if blob_id.len() != 64 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid blob ID"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid blob ID",
+            ));
         }
         for byte in blob_id.bytes() {
             let is_digit = byte.is_ascii_digit();
             let is_hex_letter = (b'a'..=b'f').contains(&byte);
             if !is_digit && !is_hex_letter {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid blob ID"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid blob ID",
+                ));
             }
         }
 
