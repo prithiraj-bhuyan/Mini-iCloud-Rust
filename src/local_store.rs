@@ -253,6 +253,37 @@ impl LocalStore {
         Ok(revision)
     }
 
+    pub fn all_paths(&self) -> Vec<String> {
+        self.index.all_paths()
+    }
+
+    /// Explicitly keep newly supplied bytes, including over a conflict.
+    pub fn resolve_with_contents(
+        &mut self,
+        path: &str,
+        contents: &[u8],
+    ) -> Result<FileRevision, String> {
+        file_path::validate(path)?;
+        self.save_contents(path, contents)
+    }
+
+    /// Explicitly choose deletion over all current live versions.
+    pub fn resolve_as_deleted(&mut self, path: &str) -> Result<FileRevision, String> {
+        file_path::validate(path)?;
+        let mut blob_id = None;
+        for revision in self.index.current_revisions(path) {
+            if !revision.is_deleted {
+                blob_id = Some(revision.blob_id.clone());
+                break;
+            }
+        }
+        let blob_id = blob_id.ok_or_else(|| format!("file not found: {}", path))?;
+        self.blobs
+            .get(&blob_id)
+            .map_err(|error| error.to_string())?;
+        self.publish_revision(path, blob_id, true)
+    }
+
     /// List stored file paths, including files that need conflict resolution.
     pub fn list(&self) -> Vec<String> {
         self.index.paths()

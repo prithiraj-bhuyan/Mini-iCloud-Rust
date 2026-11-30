@@ -3,6 +3,9 @@ mod cli;
 mod file_index;
 mod file_path;
 mod file_revision;
+mod folder;
+mod folder_fs;
+mod folder_state;
 mod local_store;
 mod metadata_store;
 mod network_cli;
@@ -26,7 +29,15 @@ use crate::version_vector::VersionVector;
 async fn main() -> Result<(), String> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Some(command) = arguments.first() {
-        if command == "serve" || command == "remote" || command == "sync" || command == "node" {
+        if command == "serve"
+            || command == "remote"
+            || command == "sync"
+            || command == "node"
+            || command == "folder"
+            || command == "folder-sync"
+            || command == "folder-adopt"
+            || command == "folder-accept"
+        {
             return network_cli::run(&arguments).await;
         }
         return tokio::task::spawn_blocking(move || cli::run(&arguments))

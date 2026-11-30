@@ -16,6 +16,8 @@ fn relative_names_allow_folders_spaces_hidden_files_and_unicode() {
 #[test]
 fn invalid_names_are_rejected_instead_of_normalized() {
     let invalid = [
+        ".mini-icloud/owner",
+        ".MINI-ICLOUD/notes.txt",
         "",
         "/notes.txt",
         "notes.txt/",

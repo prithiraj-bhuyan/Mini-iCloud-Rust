@@ -5,8 +5,10 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::blob_store::BlobStore;
 use crate::file_revision::FileRevision;
+use crate::folder::FolderReport;
 use crate::local_store::LocalStore;
 use crate::network_client::NetworkClient;
+use crate::protocol::FolderStatus;
 use crate::protocol::{Request, Response, SyncReport, SyncStatus, MAX_FILE_BYTES, MAX_SYNC_BATCH};
 
 #[derive(Clone)]
@@ -57,6 +59,22 @@ impl SyncControl {
         }
         status.in_progress = true;
         Ok(true)
+    }
+
+    pub fn folder_finished(&self, result: Result<FolderReport, String>) -> Result<(), String> {
+        let mut status = self
+            .status
+            .lock()
+            .map_err(|_| String::from("sync status lock failed"))?;
+        let folder = status.folder.get_or_insert_with(FolderStatus::default);
+        match result {
+            Ok(report) => {
+                folder.last_report = Some(report);
+                folder.last_error = None;
+            }
+            Err(error) => folder.last_error = Some(error),
+        }
+        Ok(())
     }
 
     pub fn finished(&self, result: Result<SyncReport, String>) -> Result<(), String> {

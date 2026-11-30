@@ -8,7 +8,8 @@ The backend now stores immutable blobs and revision metadata, serves file
 operations over HTTP, and synchronizes independent stores while preserving
 conflicts. Local edits and imported batches are committed atomically in SQLite.
 Clients can sync manually or run a Tokio background worker with pause/resume
-controls. Folder scanning and the browser demo are still to come.
+controls. Linked working folders import native edits and apply received files
+with checkpoints and recovery archives. The browser demo is still to come.
 
 ## What we will build
 
@@ -64,9 +65,10 @@ actual synchronization rather than two views of the same server state.
 Design backend operations so both interfaces can list files and revisions,
 read content, save edits, delete files, resolve conflicts, and inspect sync status.
 Provide per-client pause/resume controls and activity events so the demo can show
-offline edits, catch-up, and conflict resolution. These are planned capabilities,
-not features implemented by the current setup code. Folder upload is a sequence
-of file operations unless we explicitly add folder-level transactions later.
+offline edits, catch-up, and conflict resolution. The backend file operations,
+status, and pause/resume controls are implemented. The browser interactions and
+activity feed remain to be built. Folder upload is a sequence of file operations,
+not a folder-wide transaction.
 
 ## Current structure
 
@@ -93,6 +95,11 @@ Mini iCloud Project/
         sync/
             tests.rs  Multi-store convergence, retries, batching, and controls
         node.rs      HTTP service plus a background sync worker
+        folder.rs    Working-folder reconciliation and explicit choices
+        folder/
+            tests.rs  Native files, recovery, containment, and background clients
+        folder_fs.rs Directory handles, scans, and recovery archives
+        folder_state.rs Persistent checkpoints and apply journal
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
         metadata_store.rs  SQLite connection and revision tables
@@ -287,7 +294,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 111 tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 128 tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -307,9 +314,9 @@ converts these values explicitly; SQL text order is not revision order.
 `revision_count` is a test helper for checking the number of saved rows.
 Opening an existing database does not clear it. The demo now saves and loads one
 sample revision; the earlier in-memory examples are not persisted. Persistent
-replica identities and local commits are implemented. Networking, folder
-integration, and full crash-recovery testing remain. Database setup uses blocking calls and will need a suitable
-owner outside Tokio's async workers when networking is added.
+replica identities, local commits, networking, and working folders are implemented.
+Database calls run outside Tokio's async workers. Recovery tests cover interrupted
+application phases; hardware power-loss testing remains outside the current checks.
 
 `VersionVector::entries()` returns an owned vector of `(replica, sequence)` pairs
 in replica-ID order. The database save code will use these pairs to write the
@@ -437,8 +444,8 @@ store is opened. Recovery fixtures save metadata directly; write tests use the l
 current known history, then updates the in-memory index and version vector. It
 creates a new file or replaces its single current version. Empty paths and
 conflicted files return errors before storing bytes. Conflict resolution is
-an explicit operation. Paths remain logical metadata names; filesystem path
-validation will be added before exporting files to a user's folder.
+an explicit operation. Paths are logical metadata names. Working-folder mapping
+adds directory-handle checks, collision detection, and recovery journals.
 
 Opening sorts records by replica and numeric sequence and requires each replica's
 history to begin at 1 with no gaps. Only those verified prefixes become the known
@@ -494,8 +501,9 @@ File paths use slash-separated relative names, such as `notes.txt` or
 empty components, `.` and `..`, backslashes, colons, and control characters.
 Spaces, hidden names, and Unicode are accepted without rewriting their spelling.
 Local writes validate before storing bytes; recovery validates saved paths too.
-These are name checks only. Mapping names into an actual folder will also need
-to handle symlinks, file/directory conflicts, and filesystem naming differences.
+These are name checks only. The working-folder adapter separately blocks
+symlinks, file/directory conflicts, and ambiguous filesystem names. The reserved
+`.mini-icloud` control directory cannot be used as a logical file path.
 
 Path tests cover accepted relative names and rejected traversal, absolute names,
 empty components, unsupported separators, and control characters. Store tests
@@ -578,8 +586,7 @@ cargo clippy --all-targets
 The local storage section now includes reads, writes, listing, deletion,
 recreation, and explicit conflict resolution. Networking now exposes these operations through a Tokio HTTP server and reusable
 Rust client. Sync now exchanges verified blobs and causal revision batches,
-with retries, catch-up, and pause/resume. Folder integration and the browser demo
-come afterward.
+with retries, catch-up, and pause/resume. Working-folder integration is also implemented. The browser demo comes next.
 
 ## HTTP networking
 
@@ -593,7 +600,7 @@ Run `cargo run -- serve data/server 100 127.0.0.1:7000` to start a server.
 Remote calls use `cargo run -- remote <server-url> '<JSON-request>'`.
 The original no-argument demo and `local` commands remain available.
 Networking and sync are implemented. See [SYNCING.md](SYNCING.md) for manual and
-background multi-client demos. Folder integration is the next section.
+background multi-client demos. Working-folder integration is implemented; see [FOLDERS.md](FOLDERS.md).
 
 Version vectors use arrays of `(replica, sequence)` pairs on the network, rather
 than JSON objects with numeric keys. This also decodes correctly inside tagged
@@ -611,3 +618,14 @@ Use `cargo run -- sync <folder> <replica> <server-url>` for one exchange, or
 `cargo run -- node <folder> <replica> <IP:port> <server-url>` for an HTTP API with
 background syncing. [SYNCING.md](SYNCING.md) explains conflicts, offline edits,
 restart recovery, limits, and the pause/resume controls.
+
+## Real working folders
+
+Nodes accept an optional working-folder argument and reconcile it before and
+after network sync. Native changes become local revisions; received changes
+are materialized without a feedback loop. Blocked files remain untouched until
+resolved, and replaced/deleted native files are retained in a recovery archive.
+See [FOLDERS.md](FOLDERS.md) for the three-terminal demo, manual commands, HTTP
+choices, safety limits, and recovery behavior. Folder and storage roots must be
+separate. This section adds `cap-std`, Unicode normalization, and Unix flags;
+Cargo will update the lockfile when the checks are run.

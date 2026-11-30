@@ -440,6 +440,7 @@ async fn busy_storage_is_rejected_before_starting_another_worker() {
         store: Arc::new(Mutex::new(LocalStore::open(directory.path(), 1).unwrap())),
         requests: Arc::new(Semaphore::new(0)),
         sync: None,
+        folder: None,
     };
     let failure = handle(State(state), Ok(Json(Request::List)))
         .await

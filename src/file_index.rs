@@ -79,15 +79,20 @@ impl FileIndex {
         false
     }
 
-    /// List live and conflicted paths once; hide paths whose heads are all deletes.
-    pub fn paths(&self) -> Vec<String> {
+    /// Include tombstoned paths for sync and working-folder reconciliation.
+    pub fn all_paths(&self) -> Vec<String> {
         let mut paths = Vec::new();
         for revision in &self.revisions {
             paths.push(revision.path.clone());
         }
         paths.sort();
         paths.dedup();
+        paths
+    }
 
+    /// List live and conflicted paths once; hide paths whose heads are all deletes.
+    pub fn paths(&self) -> Vec<String> {
+        let paths = self.all_paths();
         let mut visible = Vec::new();
         for path in paths {
             for revision in self.current_revisions(&path) {

@@ -13,6 +13,7 @@ use tokio::sync::Semaphore;
 use crate::blob_store::BlobStore;
 use crate::file_path;
 use crate::file_revision::FileRevision;
+use crate::folder::{FolderChoiceError, FolderWorker};
 use crate::local_store::{ImportError, LocalStore};
 use crate::protocol::{
     ApiError, ErrorCode, FileSummary, Health, Request, Response, MAX_FILE_BYTES, MAX_MESSAGE_BYTES,
@@ -27,6 +28,7 @@ struct ServerState {
     // Bound queued disk operations instead of spawning unlimited blocked workers.
     requests: Arc<Semaphore>,
     sync: Option<SyncControl>,
+    folder: Option<FolderWorker>,
 }
 
 struct Failure {
@@ -66,10 +68,19 @@ pub fn router(store: LocalStore) -> Router {
 }
 
 pub fn router_shared(store: Arc<Mutex<LocalStore>>, sync: Option<SyncControl>) -> Router {
+    router_linked(store, sync, None)
+}
+
+pub fn router_linked(
+    store: Arc<Mutex<LocalStore>>,
+    sync: Option<SyncControl>,
+    folder: Option<FolderWorker>,
+) -> Router {
     let state = ServerState {
         store,
         requests: Arc::new(Semaphore::new(16)),
         sync,
+        folder,
     };
     Router::new()
         .route("/health", get(health))
@@ -107,15 +118,23 @@ async fn handle(
     let body = tokio::task::spawn_blocking(move || {
         // Keep the slot until disk work finishes, even if the HTTP caller disconnects.
         let _permit = permit;
-        let response = {
-            let mut store = state.store.lock().map_err(|_| {
-                Failure::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    ErrorCode::Internal,
-                    "storage lock is unavailable",
-                )
-            })?;
-            execute(&mut store, request, state.sync.as_ref())?
+        let response = match request {
+            Request::FolderAdopt { path, expected } => {
+                folder_choice(&state, &path, expected, true)?
+            }
+            Request::FolderAccept { path, expected } => {
+                folder_choice(&state, &path, expected, false)?
+            }
+            request => {
+                let mut store = state.store.lock().map_err(|_| {
+                    Failure::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        ErrorCode::Internal,
+                        "storage lock is unavailable",
+                    )
+                })?;
+                execute(&mut store, request, state.sync.as_ref())?
+            }
         };
         let body = serde_json::to_vec(&response).map_err(|_| {
             Failure::new(
@@ -211,6 +230,43 @@ fn ensure_single(current: &[FileRevision]) -> Result<(), Failure> {
     Ok(())
 }
 
+fn folder_choice(
+    state: &ServerState,
+    path: &str,
+    expected: Vec<RevisionId>,
+    keep_disk: bool,
+) -> Result<Response, Failure> {
+    let worker = state.folder.as_ref().ok_or_else(|| {
+        Failure::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            "server has no linked working folder",
+        )
+    })?;
+    let report = worker
+        .choose(path, expected, keep_disk)
+        .map_err(|error| match error {
+            FolderChoiceError::Stale => Failure::new(
+                StatusCode::PRECONDITION_FAILED,
+                ErrorCode::StaleVersions,
+                "file versions changed; reload before choosing",
+            ),
+            FolderChoiceError::Invalid(message) => {
+                Failure::new(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest, message)
+            }
+            FolderChoiceError::Blocked(message) => {
+                Failure::new(StatusCode::CONFLICT, ErrorCode::Conflict, message)
+            }
+            FolderChoiceError::Failed(message) => Failure::storage(message),
+        })?;
+    if let Some(control) = &state.sync {
+        control
+            .folder_finished(Ok(report.clone()))
+            .map_err(Failure::storage)?;
+    }
+    Ok(Response::Folder { report })
+}
+
 fn blob_failure(error: std::io::Error) -> Failure {
     match error.kind() {
         std::io::ErrorKind::NotFound => {
@@ -241,6 +297,11 @@ fn execute(
     sync: Option<&SyncControl>,
 ) -> Result<Response, Failure> {
     match request {
+        Request::FolderAdopt { .. } | Request::FolderAccept { .. } => Err(Failure::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::Internal,
+            "folder request was not dispatched",
+        )),
         Request::Summary => Ok(Response::Summary {
             known: store.known(),
         }),

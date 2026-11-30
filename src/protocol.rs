@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::file_revision::FileRevision;
+use crate::folder::FolderReport;
 use crate::revision::RevisionId;
 use crate::version_vector::VersionVector;
 
@@ -12,6 +13,14 @@ pub const MAX_SYNC_BATCH: usize = 64;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    FolderAdopt {
+        path: String,
+        expected: Vec<RevisionId>,
+    },
+    FolderAccept {
+        path: String,
+        expected: Vec<RevisionId>,
+    },
     Summary,
     Changes {
         known: VersionVector,
@@ -68,6 +77,9 @@ pub struct FileSummary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    Folder {
+        report: FolderReport,
+    },
     Summary {
         known: VersionVector,
     },
@@ -143,8 +155,15 @@ pub struct SyncReport {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SyncStatus {
+    pub folder: Option<FolderStatus>,
     pub paused: bool,
     pub in_progress: bool,
     pub last_report: Option<SyncReport>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FolderStatus {
+    pub last_report: Option<FolderReport>,
     pub last_error: Option<String>,
 }

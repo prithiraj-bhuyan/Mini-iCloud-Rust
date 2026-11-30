@@ -153,8 +153,8 @@ it remains atomic and can be recognized on the next run.
 Known vectors are arrays of `[replica, sequence]` pairs. The network's 1 MiB blob
 and 8 MiB JSON message limits still apply. This implementation keeps full history
 and uses simple in-memory scans, not a compacted or indexed sync log. It transfers
-whole files. Folder scanning, exporting to a user's real directory, and the
-browser UI remain separate sections.
+whole files. Working-folder import and materialization are described in [FOLDERS.md](FOLDERS.md).
+The browser UI remains a separate section.
 
 ## Checks
 
@@ -168,3 +168,7 @@ cargo clippy --all-targets
 Tests cover independent edits, conflicts, resolution, deletion, recreation,
 130-revision catch-up, blob deduplication, restart recovery, peer outages,
 HTTP pause/resume, invalid batches, bad hashes, rollback, and causal ordering.
+
+Linked nodes can append a working-folder argument to the `node` command. Their
+background task scans local edits before sync and applies received revisions
+afterward, even while network sync is paused. See [FOLDERS.md](FOLDERS.md).

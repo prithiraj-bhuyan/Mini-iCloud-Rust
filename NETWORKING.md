@@ -132,3 +132,8 @@ Background `node` processes expose the same API as `serve` and additionally
 support `sync_status`, `set_sync_paused`, and `sync_now`. Sync also adds summary,
 change-batch, and blob-transfer requests; see [SYNCING.md](SYNCING.md). File edit
 preconditions are still checked under the same mutex used for sync imports.
+
+A node with a linked working folder additionally accepts `folder_adopt` and
+`folder_accept`, each with `path` and the current `expected` ID set. These choices
+run under the folder and store locks and reject stale requests. `sync_status`
+includes a separate folder report/error. See [FOLDERS.md](FOLDERS.md).
