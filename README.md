@@ -285,7 +285,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 58 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 65 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -420,8 +420,8 @@ than silently dropping damaged records. Verification currently reads whole
 blobs, including older revisions.
 
 The existing demo still uses the individual components. We will connect it to
-`LocalStore` after adding file operations and tests. This setup does not yet
-rebuild a sync clock or verify that every causal dependency is present.
+`LocalStore` after adding file operations and tests. Opening now also rebuilds a version vector from complete per-replica histories
+and checks that saved contexts are covered by those histories.
 
 `LocalStore::read(path)` returns the bytes of the single current revision. A
 missing path returns a file-not-found error; concurrent current revisions return
@@ -431,5 +431,25 @@ Paths are looked up in revision metadata, not joined to a filesystem directory.
 
 Local-store tests cover empty storage, saved owner recovery, binary reads of the
 latest revision, concurrent-version errors, missing blobs, and damage after the
-store is opened. Fixtures save metadata directly until the local write operation
-is added. Run them with `cargo test local_store::tests`.
+store is opened. Recovery fixtures save metadata directly; write tests use the local write operation. Run them with `cargo test local_store::tests`.
+
+`LocalStore::write(path, contents)` stores the blob, commits a revision using the
+current known history, then updates the in-memory index and version vector. It
+creates a new file or replaces its single current version. Empty paths and
+conflicted files return errors before storing bytes. Conflict resolution will
+be an explicit operation. Paths remain logical metadata names; filesystem path
+validation will be added before exporting files to a user's folder.
+
+Opening sorts records by replica and numeric sequence and requires each replica's
+history to begin at 1 with no gaps. Only those verified prefixes become the known
+version vector. Contexts must be covered by the saved histories, and the owner's
+counter must match its restored prefix. Failed metadata commits leave memory
+unchanged; a complete unreferenced blob may remain. The caller should use one
+LocalStore owner for a storage root; coordination between independent processes
+and stale browser edits is not implemented by this operation.
+
+Local-write tests cover binary and empty files, updates, global sequences across
+paths, and continuing after reopening. Failed blob writes and failed metadata
+commits must preserve the live index, known history, and counter. Recovery tests
+reject initial or middle gaps, missing context history, and inconsistent owner
+counters. Conflicted writes and empty paths must fail before storing new blobs.

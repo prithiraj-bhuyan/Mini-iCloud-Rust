@@ -2,8 +2,10 @@ use std::path::Path;
 
 use crate::blob_store::BlobStore;
 use crate::file_index::FileIndex;
+use crate::file_revision::FileRevision;
 use crate::metadata_store::MetadataStore;
 use crate::revision::ReplicaId;
+use crate::version_vector::VersionVector;
 
 /// Owns the storage components used by local file operations.
 pub struct LocalStore {
@@ -11,6 +13,7 @@ pub struct LocalStore {
     metadata: MetadataStore,
     index: FileIndex,
     replica: ReplicaId,
+    known: VersionVector,
 }
 
 impl LocalStore {
@@ -21,8 +24,28 @@ impl LocalStore {
             .map_err(|error| error.to_string())?;
         let mut metadata = MetadataStore::open(&root.join("metadata.sqlite"))
             .map_err(|error| error.to_string())?;
-        let revisions = metadata.load_revisions()
+        let mut revisions = metadata.load_revisions()
             .map_err(|error| error.to_string())?;
+        revisions.sort_by_key(|revision| (revision.id.replica, revision.id.seq));
+        let mut known = VersionVector::new();
+        for revision in &revisions {
+            let expected = match known.get(revision.id.replica).checked_add(1) {
+                Some(seq) => seq,
+                None => return Err(String::from("saved revision sequence overflow")),
+            };
+            if revision.id.seq != expected {
+                return Err(format!(
+                    "nonconsecutive revision history for replica {}",
+                    revision.id.replica,
+                ));
+            }
+            known.increment(revision.id.replica);
+        }
+        for revision in &revisions {
+            if !known.covers(&revision.context) {
+                return Err(String::from("revision context refers to missing history"));
+            }
+        }
         let mut index = FileIndex::new();
 
         for revision in revisions {
@@ -30,9 +53,33 @@ impl LocalStore {
             index.add_revision(revision)?;
         }
 
-        let (replica, _) = metadata.initialize_replica(initial_replica)
+        let (replica, last_seq) = metadata.initialize_replica(initial_replica)
             .map_err(|error| error.to_string())?;
-        Ok(Self { blobs, metadata, index, replica })
+        if known.get(replica) != last_seq {
+            return Err(String::from("local counter does not match saved revision history"));
+        }
+        Ok(Self { blobs, metadata, index, replica, known })
+    }
+
+    /// Save complete file bytes as a new local revision.
+    /// Conflicts require a separate explicit resolution operation.
+    pub fn write(&mut self, path: &str, contents: &[u8]) -> Result<FileRevision, String> {
+        if path.is_empty() {
+            return Err(String::from("file path must not be empty"));
+        }
+        if self.index.current_revisions(path).len() > 1 {
+            return Err(format!("file has conflicting revisions: {}", path));
+        }
+
+        let blob_id = self.blobs.put(contents).map_err(|error| error.to_string())?;
+        let revision = self.metadata.commit_local_revision(
+            path.to_string(), blob_id, self.known.clone(),
+        )?;
+
+        // Publish to memory only after the revision and counter are committed.
+        self.index.add_revision(revision.clone())?;
+        self.known.increment(self.replica);
+        Ok(revision)
     }
 
     /// Read a file only when it has one current version.
