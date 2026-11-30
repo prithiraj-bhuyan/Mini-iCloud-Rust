@@ -79,6 +79,9 @@ Mini iCloud Project/
         blob_store.rs  Content-based IDs, staged writes, and verified reads
         blob_store/
             tests.rs  Storage, validation, corruption, and concurrent-write tests
+        local_store.rs  Shared local storage setup and recovery
+        local_store/
+            tests.rs  Recovery, reads, conflicts, and damaged-blob tests
         main.rs      Program entry point
         revision.rs  Origin and sequence number identifying a revision
         metadata_store.rs  SQLite connection and revision tables
@@ -282,7 +285,7 @@ Ten blob-store tests in `src/blob_store/tests.rs` use isolated temporary
 directories. They cover reopening storage, a known SHA-256 digest, binary and
 empty data, repeated writes, two concurrent writers, invalid IDs, missing blobs,
 corrupted reads, and refusing to overwrite unexpected existing contents. There
-are now 53 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
+are now 58 unit tests in total, including the version-vector entry snapshot test. The concurrent-write test uses two threads and a
 barrier to begin their writes together. These tests do not simulate process
 crashes or power loss; those remain separate work.
 
@@ -405,3 +408,28 @@ counter-update failures, stale or future local context, and sequence exhaustion.
 Failed writes must leave the saved history and counter unchanged, and retries
 must use the same next sequence. These tests exercise metadata transactions;
 blob availability remains the caller's responsibility.
+
+## Local file operations
+
+`LocalStore` owns the blob store, metadata connection, revision index, and saved
+replica ID. `LocalStore::open(root, initial_replica)` creates or opens `blobs/`
+and `metadata.sqlite` under that root. It loads all revision records, checks
+that each referenced blob exists and matches its hash, rebuilds the index, and
+initializes or recovers the saved owner. Errors stop opening the store rather
+than silently dropping damaged records. Verification currently reads whole
+blobs, including older revisions.
+
+The existing demo still uses the individual components. We will connect it to
+`LocalStore` after adding file operations and tests. This setup does not yet
+rebuild a sync clock or verify that every causal dependency is present.
+
+`LocalStore::read(path)` returns the bytes of the single current revision. A
+missing path returns a file-not-found error; concurrent current revisions return
+a conflict error. It does not choose a conflict winner. The blob read checks
+the content hash again, so damage after opening the store is also detected.
+Paths are looked up in revision metadata, not joined to a filesystem directory.
+
+Local-store tests cover empty storage, saved owner recovery, binary reads of the
+latest revision, concurrent-version errors, missing blobs, and damage after the
+store is opened. Fixtures save metadata directly until the local write operation
+is added. Run them with `cargo test local_store::tests`.
